@@ -1,0 +1,295 @@
+{
+  "info": {
+    "_postman_id": "b7c4e910-4f2a-4d8e-9a1b-000000000020",
+    "name": "02 - Documents E2E (PO, GRN, Capacity & Invoice)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01. Tạo Đơn đặt hàng PO (201 Created)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create PO returns 201', () => pm.response.to.have.status(201));",
+              "const json = pm.response.json();",
+              "pm.environment.set('poId', json.id);",
+              "pm.environment.set('poLineId', json.lines[0].id);",
+              "pm.test('PO status is OPEN', () => pm.expect(json.status).to.eql('OPEN'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"po_number\": \"PO-QA-{{runSuffix}}\",\n  \"supplier_id\": \"{{supplierId}}\",\n  \"order_date\": \"2026-12-01\",\n  \"currency\": \"VND\",\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"item_code\": \"ITEM-QA-01\",\n      \"description\": \"Thiết bị kiểm thử tự động\",\n      \"ordered_qty\": 50,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/purchase-orders"
+      }
+    },
+    {
+      "name": "02. Kiểm tra hạn mức PO Line ban đầu (ordered=50, received=0)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Get capacity returns 200', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.expect(Number(json.ordered_qty)).to.eql(50);",
+              "pm.expect(Number(json.received_qty)).to.eql(0);",
+              "pm.expect(Number(json.available_qty)).to.eql(50);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/api/purchase-orders/{{poId}}/lines/{{poLineId}}/capacity"
+      }
+    },
+    {
+      "name": "03. Tạo Phiếu nhập kho GRN 30 đơn vị (201 Created)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create GRN returns 201', () => pm.response.to.have.status(201));",
+              "pm.environment.set('grnId', pm.response.json().id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"grn_number\": \"GRN-QA-{{runSuffix}}\",\n  \"purchase_order_id\": \"{{poId}}\",\n  \"received_date\": \"2026-12-02\",\n  \"notes\": \"Nhập kho đợt 1 qua Newman CI\",\n  \"lines\": [\n    {\n      \"po_line_id\": \"{{poLineId}}\",\n      \"received_qty\": 30\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/goods-receipts"
+      }
+    },
+    {
+      "name": "04. Xác nhận PO Line đã cộng dồn received_qty = 30",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Get capacity returns 200', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.expect(Number(json.received_qty)).to.eql(30);",
+              "pm.expect(Number(json.received_amount)).to.eql(3000000);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+        "url": "{{baseUrl}}/api/purchase-orders/{{poId}}/lines/{{poLineId}}/capacity"
+      }
+    },
+    {
+      "name": "05. Tạo Hóa đơn lệch tổng tiền (422 VALIDATION_ERROR)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Mismatched invoice total returns 422', () => pm.response.to.have.status(422));",
+              "pm.expect(pm.response.json().code).to.eql('VALIDATION_ERROR');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"supplier_id\": \"{{supplierId}}\",\n  \"purchase_order_id\": \"{{poId}}\",\n  \"invoice_series\": \"1C26TAA\",\n  \"invoice_number\": \"ERR{{runSuffix}}\",\n  \"issue_date\": \"2026-12-03\",\n  \"currency\": \"VND\",\n  \"subtotal\": 3000000,\n  \"vat_amount\": 300000,\n  \"total\": 9999999,\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"po_line_id\": \"{{poLineId}}\",\n      \"item_code\": \"ITEM-QA-01\",\n      \"qty\": 30,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices"
+      }
+    },
+    {
+      "name": "06. Tạo Hóa đơn hợp lệ (201 Created + ETag)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.environment.set('invoiceNumber', '0' + pm.environment.get('runSuffix'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create Invoice returns 201', () => pm.response.to.have.status(201));",
+              "const json = pm.response.json();",
+              "pm.environment.set('invoiceId', json.id);",
+              "pm.environment.set('invoiceEtag', pm.response.headers.get('ETag') || '\"0\"');",
+              "pm.expect(json.status).to.eql('RECEIVED');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"supplier_id\": \"{{supplierId}}\",\n  \"purchase_order_id\": \"{{poId}}\",\n  \"invoice_series\": \"1C26TAA\",\n  \"invoice_number\": \"{{invoiceNumber}}\",\n  \"issue_date\": \"2026-12-03\",\n  \"currency\": \"VND\",\n  \"subtotal\": 3000000,\n  \"vat_amount\": 300000,\n  \"total\": 3300000,\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"po_line_id\": \"{{poLineId}}\",\n      \"item_code\": \"ITEM-QA-01\",\n      \"qty\": 30,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices"
+      }
+    },
+    {
+      "name": "07. Gửi trùng Hóa đơn cùng MST + Ký hiệu + Số (409 DUPLICATE_INVOICE)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Duplicate Invoice returns 409', () => pm.response.to.have.status(409));",
+              "pm.expect(pm.response.json().code).to.eql('DUPLICATE_INVOICE');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"supplier_id\": \"{{supplierId}}\",\n  \"purchase_order_id\": \"{{poId}}\",\n  \"invoice_series\": \"1C26TAA\",\n  \"invoice_number\": \"{{invoiceNumber}}\",\n  \"issue_date\": \"2026-12-03\",\n  \"currency\": \"VND\",\n  \"subtotal\": 3000000,\n  \"vat_amount\": 300000,\n  \"total\": 3300000,\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"po_line_id\": \"{{poLineId}}\",\n      \"item_code\": \"ITEM-QA-01\",\n      \"qty\": 30,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices"
+      }
+    },
+    {
+      "name": "08. Void Hóa đơn thiếu If-Match (428 PRECONDITION_REQUIRED)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Void without If-Match returns 428', () => pm.response.to.have.status(428));",
+              "pm.expect(pm.response.json().code).to.eql('PRECONDITION_REQUIRED');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"Kiểm thử thiếu If-Match\"\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices/{{invoiceId}}/void"
+      }
+    },
+    {
+      "name": "09. Void Hóa đơn sai If-Match (412 VERSION_CONFLICT)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Void with stale If-Match returns 412', () => pm.response.to.have.status(412));",
+              "pm.expect(pm.response.json().code).to.eql('VERSION_CONFLICT');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "If-Match", "value": "\"99\"" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"Kiểm thử sai ETag\"\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices/{{invoiceId}}/void"
+      }
+    },
+    {
+      "name": "10. Void Hóa đơn đúng If-Match (200 OK -> VOID)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Void with valid If-Match returns 200', () => pm.response.to.have.status(200));",
+              "pm.expect(pm.response.json().status).to.eql('VOID');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "If-Match", "value": "{{invoiceEtag}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"Hủy hóa đơn kiểm thử Newman E2E\"\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices/{{invoiceId}}/void"
+      }
+    }
+  ]
+}

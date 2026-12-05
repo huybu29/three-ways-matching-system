@@ -6,6 +6,10 @@ import java.util.UUID;
 public record AllocationLineRequest(
         UUID poLineId,
         BigDecimal qty,
-        BigDecimal amount
+        BigDecimal amount,
+        boolean requireGrn
 ) {
+    public AllocationLineRequest(UUID poLineId, BigDecimal qty, BigDecimal amount) {
+        this(poLineId, qty, amount, false);
+    }
 }

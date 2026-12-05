@@ -1,11 +1,11 @@
-version: '3.9'
-
 services:
   postgres:
     image: postgres:16-alpine
     container_name: twm-postgres
     restart: unless-stopped
-    env_file: .env
+    env_file:
+      - path: .env
+        required: false
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-three_way_matching}
       POSTGRES_USER: ${POSTGRES_USER:-twm_admin}
@@ -30,7 +30,7 @@ services:
     volumes:
       - redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-twm_redis_2026}", "ping"]
+      test: ["CMD", "redis-cli", "--no-auth-warning", "-a", "${REDIS_PASSWORD:-twm_redis_2026}", "ping"]
       interval: 5s
       timeout: 5s
       retries: 5

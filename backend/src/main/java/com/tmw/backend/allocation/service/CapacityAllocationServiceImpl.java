@@ -4,11 +4,13 @@ import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
 import com.tmw.backend.allocation.api.AllocationLineRequest;
 import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
+import com.tmw.backend.allocation.api.PoLineCapacityChanged;
 import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
 import lombok.RequiredArgsConstructor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,22 +28,31 @@ import java.util.UUID;
 public class CapacityAllocationServiceImpl implements CapacityAllocationService {
 
     private final PoLineCapacityRepository capacityRepository;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Override
     @Transactional
     public CapacitySnapshot reserve(UUID poLineId, BigDecimal qty, BigDecimal amount) {
+        return reserve(poLineId, qty, amount, false);
+    }
+
+    @Override
+    @Transactional
+    public CapacitySnapshot reserve(UUID poLineId, BigDecimal qty, BigDecimal amount, boolean requireGrn) {
         validatePoLineId(poLineId);
         BigDecimal normQty = normalizePositive(qty, "qty");
         BigDecimal normAmount = normalizeNonNegative(amount, "amount");
 
-        int updatedRows = capacityRepository.conditionalReserve(poLineId, normQty, normAmount);
+        int updatedRows = capacityRepository.conditionalReserve(poLineId, normQty, normAmount, requireGrn);
         PoLineCapacity current = getCapacityOrThrow(poLineId);
 
         if (updatedRows == 0) {
             throw new AllocationCapacityExceededException(current.toSnapshot(), normQty, normAmount);
         }
 
-        return current.toSnapshot();
+        CapacitySnapshot snapshot = current.toSnapshot();
+        eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
+        return snapshot;
     }
 
     @Override
@@ -61,7 +72,9 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
             );
         }
 
-        return current.toSnapshot();
+        CapacitySnapshot snapshot = current.toSnapshot();
+        eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
+        return snapshot;
     }
 
     @Override
@@ -81,7 +94,9 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
             );
         }
 
-        return current.toSnapshot();
+        CapacitySnapshot snapshot = current.toSnapshot();
+        eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
+        return snapshot;
     }
 
     @Override
@@ -101,7 +116,9 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
             );
         }
 
-        return current.toSnapshot();
+        CapacitySnapshot snapshot = current.toSnapshot();
+        eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
+        return snapshot;
     }
 
     @Override
@@ -124,14 +141,14 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
             validatePoLineId(item.poLineId());
         }
 
-        // Sắp xếp theo poLineId tăng dần trước khi khóa/cập nhật DB để chống Deadlock
+        // Sắp xếp theo poLineId tăng dần trước khi cập nhật DB để chống Deadlock
         List<AllocationLineRequest> sortedItems = items.stream()
                 .sorted(Comparator.comparing(AllocationLineRequest::poLineId))
                 .toList();
 
         Map<UUID, CapacitySnapshot> snapshotByLineId = new HashMap<>();
         for (AllocationLineRequest item : sortedItems) {
-            CapacitySnapshot updated = reserve(item.poLineId(), item.qty(), item.amount());
+            CapacitySnapshot updated = reserve(item.poLineId(), item.qty(), item.amount(), item.requireGrn());
             snapshotByLineId.put(item.poLineId(), updated);
         }
 

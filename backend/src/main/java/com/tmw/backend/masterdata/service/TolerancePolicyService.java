@@ -1,8 +1,22 @@
 package com.tmw.backend.masterdata.service;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.tmw.backend.audit.aop.AuditSnapshotMapper;
+import com.tmw.backend.audit.api.AuditContextHolder;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.common.etag.IfMatchContext;
 import com.tmw.backend.common.pagination.CursorCodec;
 import com.tmw.backend.common.pagination.CursorResponse;
 import com.tmw.backend.masterdata.config.PolicyCacheConfig;
@@ -12,109 +26,84 @@ import com.tmw.backend.masterdata.entity.Supplier;
 import com.tmw.backend.masterdata.entity.TolerancePolicy;
 import com.tmw.backend.masterdata.repository.SupplierRepository;
 import com.tmw.backend.masterdata.repository.TolerancePolicyRepository;
-import lombok.RequiredArgsConstructor;
-import org.springframework.cache.annotation.CacheEvict;
-import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.jpa.domain.Specification;
-import org.springframework.orm.ObjectOptimisticLockingFailureException;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.List;
-import java.util.UUID;
+import lombok.RequiredArgsConstructor;
 
 @Service
 @RequiredArgsConstructor
 public class TolerancePolicyService {
 
     private static final Sort ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
+    private static final BigDecimal MAX_PERCENTAGE = new BigDecimal("100");
 
     private final TolerancePolicyRepository policyRepository;
     private final SupplierRepository supplierRepository;
+    private final AuditSnapshotMapper snapshotMapper;
 
-    @Transactional
-    @CacheEvict(cacheNames = PolicyCacheConfig.TOLERANCE_POLICIES, allEntries = true)
-    @Audited(action = "CREATE", entityType = "TOLERANCE_POLICY")
-    public TolerancePolicy create(TolerancePolicyRequest request) {
-        Supplier supplier = findSupplier(request.supplierId());
-        boolean isDefault = Boolean.TRUE.equals(request.isDefault());
-        if (isDefault && policyRepository.existsByIsDefaultTrue()) {
-            throw defaultExists();
-        }
-
-        TolerancePolicy policy = new TolerancePolicy(
-                request.name(),
-                supplier,
-                request.itemCategory(),
-                parseDecimal(request.minAmount()),
-                parseDecimal(request.maxAmount()),
-                parseDecimal(request.qtyTolerancePct()),
-                parseDecimal(request.priceTolerancePct()),
-                orZero(parseDecimal(request.amountToleranceAbs())),
-                request.requireGrn() == null || request.requireGrn(),
-                isDefault
-        );
-        if (Boolean.FALSE.equals(request.active())) {
-            policy.deactivate();
-        }
-        return policyRepository.saveAndFlush(policy);
+    @Transactional(readOnly = true)
+    public TolerancePolicy getById(UUID policyId) {
+        return policyRepository.findById(policyId)
+                .orElseThrow(() -> new BusinessException(
+                        ErrorCode.NOT_FOUND,
+                        "Không tìm thấy chính sách dung sai: " + policyId
+                ));
     }
 
-    /** PUT /tolerance-policies/{id}: thay thế toàn bộ, bắt buộc If-Match khớp version hiện tại. */
     @Transactional
-    @CacheEvict(cacheNames = PolicyCacheConfig.TOLERANCE_POLICIES, allEntries = true)
-    @Audited(action = "UPDATE", entityType = "TOLERANCE_POLICY")
-    public TolerancePolicy update(UUID policyId, String ifMatch, TolerancePolicyRequest request) {
-        if (ifMatch == null || ifMatch.isBlank()) {
-            throw new BusinessException(ErrorCode.PRECONDITION_REQUIRED, "Thiếu header If-Match");
-        }
+    @Audited(action = "CREATE", entityType = "POLICY")
+    @CacheEvict(value = PolicyCacheConfig.TOLERANCE_POLICIES, allEntries = true)
+    public TolerancePolicy create(TolerancePolicyRequest request) {
+        return createInternal(request);
+    }
+
+    @Transactional
+    @Audited(action = "CREATE", entityType = "POLICY", entityId = "#result.id()")
+    @CacheEvict(value = PolicyCacheConfig.TOLERANCE_POLICIES, allEntries = true)
+    public TolerancePolicyResponse createAndReturnDto(TolerancePolicyRequest request) {
+        return TolerancePolicyResponse.from(createInternal(request));
+    }
+
+    @Transactional
+    @Audited(action = "UPDATE", entityType = "POLICY", entityId = "#policyId")
+    @CacheEvict(value = PolicyCacheConfig.TOLERANCE_POLICIES, allEntries = true)
+    public TolerancePolicy update(UUID policyId, TolerancePolicyRequest request) {
+        return updateInternal(policyId, request);
+    }
+
+    @Transactional
+    @Audited(action = "UPDATE", entityType = "POLICY", entityId = "#policyId")
+    @CacheEvict(value = PolicyCacheConfig.TOLERANCE_POLICIES, allEntries = true)
+    public TolerancePolicyResponse updateAndReturnDto(UUID policyId, TolerancePolicyRequest request) {
+        return TolerancePolicyResponse.from(updateInternal(policyId, request));
+    }
+
+    @Transactional
+    @Audited(action = "VOID", entityType = "POLICY", entityId = "#policyId")
+    @CacheEvict(value = PolicyCacheConfig.TOLERANCE_POLICIES, allEntries = true)
+    public TolerancePolicyResponse voidPolicy(UUID policyId) {
         TolerancePolicy policy = policyRepository.findById(policyId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND,
-                        "Không tìm thấy chính sách dung sai: " + policyId));
+                .orElseThrow(() -> new BusinessException(
+                        ErrorCode.NOT_FOUND,
+                        "Không tìm thấy chính sách dung sai: " + policyId
+                ));
 
-        Integer expectedVersion = parseIfMatch(ifMatch);
-        if (!policy.getVersion().equals(expectedVersion)) {
-            throw new BusinessException(ErrorCode.VERSION_CONFLICT,
-                    "Chính sách đã được thay đổi (version hiện tại: " + policy.getVersion() + ")");
+        Long currentVersion = policy.getVersion() != null ? policy.getVersion().longValue() : null;
+        IfMatchContext.verifyVersion(currentVersion);
+
+        if (!policy.isActive()) {
+            throw new BusinessException(
+                    ErrorCode.INVALID_STATE_TRANSITION,
+                    "Chính sách dung sai đã ở trạng thái vô hiệu hóa"
+            );
         }
 
-        Supplier supplier = findSupplier(request.supplierId());
-        boolean isDefault = Boolean.TRUE.equals(request.isDefault());
-        if (isDefault && policyRepository.existsByIsDefaultTrueAndIdNot(policyId)) {
-            throw defaultExists();
-        }
-
-        policy.update(
-                request.name(),
-                supplier,
-                request.itemCategory(),
-                parseDecimal(request.minAmount()),
-                parseDecimal(request.maxAmount()),
-                parseDecimal(request.qtyTolerancePct()),
-                parseDecimal(request.priceTolerancePct()),
-                orZero(parseDecimal(request.amountToleranceAbs())),
-                request.requireGrn() == null || request.requireGrn(),
-                isDefault
+        AuditContextHolder.setManualBeforeSnapshot(
+                snapshotMapper.toSnapshotMap(TolerancePolicyResponse.from(policy))
         );
-        if (request.active() != null) {
-            if (request.active()) {
-                policy.activate();
-            } else {
-                policy.deactivate();
-            }
-        }
 
-        try {
-            return policyRepository.saveAndFlush(policy);
-        } catch (ObjectOptimisticLockingFailureException e) {
-            // Có người khác sửa cùng lúc (race giữa lúc kiểm tra và lúc ghi)
-            throw new BusinessException(ErrorCode.VERSION_CONFLICT, "Chính sách vừa bị người khác cập nhật");
-        } catch (DataIntegrityViolationException e) {
-            throw defaultExists();
-        }
+        policy.deactivate();
+        TolerancePolicy saved = policyRepository.saveAndFlush(policy);
+        return TolerancePolicyResponse.from(saved);
     }
 
     @Transactional(readOnly = true)
@@ -162,43 +151,145 @@ public class TolerancePolicyService {
         );
     }
 
-    private Supplier findSupplier(UUID supplierId) {
+    private TolerancePolicy createInternal(TolerancePolicyRequest request) {
+        Supplier supplier = resolveSupplier(request.supplierId());
+
+        BigDecimal minAmount = parseDecimalOrNull(request.minAmount());
+        BigDecimal maxAmount = parseDecimalOrNull(request.maxAmount());
+        BigDecimal qtyPct = parseRequiredDecimal(request.qtyTolerancePct(), "qty_tolerance_pct");
+        BigDecimal pricePct = parseRequiredDecimal(request.priceTolerancePct(), "price_tolerance_pct");
+        BigDecimal amountAbs = parseDecimalOrDefault(request.amountToleranceAbs(), BigDecimal.ZERO);
+
+        validatePercentage(qtyPct, "qty_tolerance_pct");
+        validatePercentage(pricePct, "price_tolerance_pct");
+
+        boolean requireGrn = request.requireGrn() == null || request.requireGrn();
+        boolean isDefault = Boolean.TRUE.equals(request.isDefault());
+        boolean isActive = request.active() == null || request.active();
+
+        if (isActive && isDefault) {
+            deactivateOtherDefaultPolicies(null);
+        }
+
+        TolerancePolicy policy = new TolerancePolicy(
+                request.name(),
+                supplier,
+                request.itemCategory(),
+                minAmount,
+                maxAmount,
+                qtyPct,
+                pricePct,
+                amountAbs,
+                requireGrn,
+                isDefault
+        );
+
+        if (!isActive) {
+            policy.deactivate();
+        }
+
+        return policyRepository.saveAndFlush(policy);
+    }
+
+    private TolerancePolicy updateInternal(UUID policyId, TolerancePolicyRequest request) {
+        TolerancePolicy policy = policyRepository.findById(policyId)
+                .orElseThrow(() -> new BusinessException(
+                        ErrorCode.NOT_FOUND,
+                        "Không tìm thấy chính sách dung sai: " + policyId
+                ));
+
+        Long currentVersion = policy.getVersion() != null ? policy.getVersion().longValue() : null;
+        IfMatchContext.verifyVersion(currentVersion);
+
+        AuditContextHolder.setManualBeforeSnapshot(
+                snapshotMapper.toSnapshotMap(TolerancePolicyResponse.from(policy))
+        );
+
+        Supplier supplier = resolveSupplier(request.supplierId());
+
+        BigDecimal minAmount = parseDecimalOrNull(request.minAmount());
+        BigDecimal maxAmount = parseDecimalOrNull(request.maxAmount());
+        BigDecimal qtyPct = parseRequiredDecimal(request.qtyTolerancePct(), "qty_tolerance_pct");
+        BigDecimal pricePct = parseRequiredDecimal(request.priceTolerancePct(), "price_tolerance_pct");
+        BigDecimal amountAbs = parseDecimalOrDefault(request.amountToleranceAbs(), BigDecimal.ZERO);
+
+        validatePercentage(qtyPct, "qty_tolerance_pct");
+        validatePercentage(pricePct, "price_tolerance_pct");
+
+        boolean requireGrn = request.requireGrn() != null ? request.requireGrn() : policy.isRequireGrn();
+        boolean isDefault = request.isDefault() != null ? request.isDefault() : policy.isDefault();
+        boolean isActive = request.active() != null ? request.active() : policy.isActive();
+
+        policy.update(
+                request.name(),
+                supplier,
+                request.itemCategory(),
+                minAmount,
+                maxAmount,
+                qtyPct,
+                pricePct,
+                amountAbs,
+                requireGrn,
+                isDefault
+        );
+
+        if (isActive) {
+            if (isDefault) {
+                deactivateOtherDefaultPolicies(policy.getId());
+            }
+            policy.activate();
+        } else {
+            policy.deactivate();
+        }
+
+        return policyRepository.saveAndFlush(policy);
+    }
+
+    private void deactivateOtherDefaultPolicies(UUID excludePolicyId) {
+        policyRepository.findByActiveTrue().stream()
+                .filter(TolerancePolicy::isDefault)
+                .filter(p -> excludePolicyId == null || !p.getId().equals(excludePolicyId))
+                .forEach(TolerancePolicy::deactivate);
+    }
+
+    private Supplier resolveSupplier(UUID supplierId) {
         if (supplierId == null) {
             return null;
         }
         return supplierRepository.findById(supplierId)
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND,
-                        "Không tìm thấy nhà cung cấp: " + supplierId));
+                        "Không tìm thấy nhà cung cấp: " + supplierId
+                ));
     }
 
-    /** If-Match có dạng "3" (có thể kèm W/ và dấu nháy kép). */
-    private static Integer parseIfMatch(String header) {
-        String v = header.trim();
-        if (v.startsWith("W/")) {
-            v = v.substring(2);
+    private BigDecimal parseRequiredDecimal(String raw, String fieldName) {
+        if (raw == null || raw.isBlank()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Trường " + fieldName + " không được để trống");
         }
-        v = v.replace("\"", "").trim();
-        try {
-            return Integer.valueOf(v);
-        } catch (NumberFormatException e) {
-            throw new BusinessException(ErrorCode.VERSION_CONFLICT, "If-Match không hợp lệ: " + header);
-        }
+        return new BigDecimal(raw.trim()).setScale(4, RoundingMode.HALF_UP);
     }
 
-    private static BigDecimal parseDecimal(String raw) {
+    private BigDecimal parseDecimalOrNull(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
         return new BigDecimal(raw.trim()).setScale(4, RoundingMode.HALF_UP);
     }
 
-    private static BigDecimal orZero(BigDecimal v) {
-        return v == null ? BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP) : v;
+    private BigDecimal parseDecimalOrDefault(String raw, BigDecimal defaultValue) {
+        if (raw == null || raw.isBlank()) {
+            return defaultValue.setScale(4, RoundingMode.HALF_UP);
+        }
+        return new BigDecimal(raw.trim()).setScale(4, RoundingMode.HALF_UP);
     }
 
-    private static BusinessException defaultExists() {
-        return new BusinessException(ErrorCode.DUPLICATE_RESOURCE,
-                "Toàn hệ thống chỉ được có tối đa một chính sách mặc định");
+    private void validatePercentage(BigDecimal value, String fieldName) {
+        if (value.compareTo(BigDecimal.ZERO) < 0 || value.compareTo(MAX_PERCENTAGE) > 0) {
+            throw new BusinessException(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Trường " + fieldName + " phải nằm trong khoảng từ 0 đến 100"
+            );
+        }
     }
 }

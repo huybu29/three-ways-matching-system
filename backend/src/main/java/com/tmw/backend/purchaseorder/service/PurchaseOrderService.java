@@ -1,7 +1,22 @@
 package com.tmw.backend.purchaseorder.service;
 
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
 import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
+import com.tmw.backend.audit.aop.AuditSnapshotMapper;
+import com.tmw.backend.audit.api.AuditContextHolder;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
@@ -17,20 +32,8 @@ import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;
-import lombok.RequiredArgsConstructor;
-import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.jpa.domain.Specification;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
-import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
 
 @Service
 @RequiredArgsConstructor
@@ -41,52 +44,13 @@ public class PurchaseOrderService {
     private final PurchaseOrderRepository purchaseOrderRepository;
     private final SupplierRepository supplierRepository;
     private final PoLineCapacityRepository capacityRepository;
+    private final CapacityAllocationService capacityAllocationService;
     private final ApplicationEventPublisher eventPublisher;
+    private final AuditSnapshotMapper snapshotMapper;
 
-    @Transactional
-    @Audited(entity = "PURCHASE_ORDER", action = "CREATE")
-    public PurchaseOrderResponse create(CreatePurchaseOrderRequest request) {
-        String normalizedPoNumber = request.poNumber().trim().toUpperCase(Locale.ROOT);
-        if (purchaseOrderRepository.existsByPoNumberIgnoreCase(normalizedPoNumber)) {
-            throw new BusinessException(
-                    ErrorCode.DUPLICATE_RESOURCE,
-                    "Số đơn đặt hàng (po_number) đã tồn tại: " + normalizedPoNumber
-            );
-        }
-
-        if (!supplierRepository.existsById(request.supplierId())) {
-            throw new BusinessException(
-                    ErrorCode.RESOURCE_NOT_FOUND,
-                    "Không tìm thấy nhà cung cấp: " + request.supplierId()
-            );
-        }
-
-        PurchaseOrder po = new PurchaseOrder(
-                normalizedPoNumber,
-                request.supplierId(),
-                request.orderDate(),
-                request.currency()
-        );
-
-        for (PurchaseOrderLineRequest lineReq : request.lines()) {
-            po.addLine(new PurchaseOrderLine(
-                    lineReq.lineNo(),
-                    lineReq.itemCode(),
-                    lineReq.description(),
-                    lineReq.orderedQty(),
-                    lineReq.unitPrice(),
-                    lineReq.vatRate()
-            ));
-        }
-
-        try {
-            PurchaseOrder savedPo = createOrder(po);
-            return buildDetailResponse(savedPo);
-        } catch (DataIntegrityViolationException e) {
-            throw new BusinessException(
-                    ErrorCode.DUPLICATE_RESOURCE,
-                    "Số đơn đặt hàng hoặc số thứ tự dòng bị trùng lặp"
-            );
+    public record VersionedPoResponse(PurchaseOrderResponse body, Long version) {
+        public UUID id() {
+            return body != null ? body.id() : null;
         }
     }
 
@@ -106,14 +70,16 @@ public class PurchaseOrderService {
         return savedPo;
     }
 
-    @Transactional(readOnly = true)
-    public PurchaseOrderResponse getById(UUID id) {
-        PurchaseOrder po = purchaseOrderRepository.findWithLinesById(id)
-                .orElseThrow(() -> new BusinessException(
-                        ErrorCode.RESOURCE_NOT_FOUND,
-                        "Không tìm thấy đơn đặt hàng: " + id
-                ));
-        return buildDetailResponse(po);
+    @Transactional
+    @Audited(action = "CREATE", entityType = "PURCHASE_ORDER")
+    public VersionedPoResponse createWithVersion(CreatePurchaseOrderRequest request) {
+        return createInternal(request);
+    }
+
+    @Transactional
+    @Audited(action = "CREATE", entityType = "PURCHASE_ORDER")
+    public PurchaseOrderResponse create(CreatePurchaseOrderRequest request) {
+        return createInternal(request).body();
     }
 
     @Transactional(readOnly = true)
@@ -134,10 +100,9 @@ public class PurchaseOrderService {
             spec = spec.and((root, query, cb) -> cb.equal(root.get("status"), status));
         }
         if (poNumber != null && !poNumber.isBlank()) {
-            String keyword = "%" + poNumber.trim().toUpperCase(Locale.ROOT) + "%";
-            spec = spec.and((root, query, cb) -> cb.like(cb.upper(root.get("poNumber")), keyword));
+            String pattern = "%" + poNumber.trim().toUpperCase(Locale.ROOT) + "%";
+            spec = spec.and((root, query, cb) -> cb.like(cb.upper(root.get("poNumber")), pattern));
         }
-
         if (cursor != null && !cursor.isBlank()) {
             CursorCodec.CompositeCursor c = CursorCodec.decodeCompositeCursor(cursor);
             spec = spec.and((root, query, cb) -> cb.or(
@@ -153,6 +118,7 @@ public class PurchaseOrderService {
                 spec,
                 q -> q.sortBy(ORDER).limit(normalizedLimit + 1).all()
         );
+
         List<PurchaseOrderResponse> dtoRows = rows.stream()
                 .map(PurchaseOrderResponse::summaryFrom)
                 .toList();
@@ -164,43 +130,125 @@ public class PurchaseOrderService {
         );
     }
 
-    @Transactional
-    @Audited(entity = "PURCHASE_ORDER", action = "CLOSE")
-    public PurchaseOrderResponse close(UUID id) {
-        PurchaseOrder po = purchaseOrderRepository.findWithLinesById(id)
+    @Transactional(readOnly = true)
+    public VersionedPoResponse getWithVersion(UUID poId) {
+        PurchaseOrder po = purchaseOrderRepository.findWithLinesById(poId)
                 .orElseThrow(() -> new BusinessException(
-                        ErrorCode.RESOURCE_NOT_FOUND,
-                        "Không tìm thấy đơn đặt hàng: " + id
+                        ErrorCode.NOT_FOUND,
+                        "Không tìm thấy đơn đặt hàng: " + poId
+                ));
+
+        Map<UUID, CapacitySnapshot> capacityMap = loadCapacityMap(po.getLines());
+        return new VersionedPoResponse(PurchaseOrderResponse.from(po, capacityMap), po.getVersion());
+    }
+
+    @Transactional(readOnly = true)
+    public PurchaseOrderResponse getById(UUID poId) {
+        return getWithVersion(poId).body();
+    }
+
+    @Transactional(readOnly = true)
+    public CapacitySnapshot getLineCapacity(UUID poId, UUID lineId) {
+        PurchaseOrder po = purchaseOrderRepository.findWithLinesById(poId)
+                .orElseThrow(() -> new BusinessException(
+                        ErrorCode.NOT_FOUND,
+                        "Không tìm thấy đơn đặt hàng: " + poId
+                ));
+
+        boolean lineBelongsToPo = po.getLines().stream().anyMatch(l -> l.getId().equals(lineId));
+        if (!lineBelongsToPo) {
+            throw new BusinessException(
+                    ErrorCode.NOT_FOUND,
+                    "Không tìm thấy dòng " + lineId + " thuộc đơn đặt hàng " + poId
+            );
+        }
+
+        return capacityAllocationService.getSnapshot(lineId);
+    }
+
+    @Transactional
+    @Audited(action = "VOID", entityType = "PURCHASE_ORDER", entityId = "#poId")
+    public VersionedPoResponse closeWithVersion(UUID poId) {
+        return closeInternal(poId);
+    }
+
+    @Transactional
+    @Audited(action = "VOID", entityType = "PURCHASE_ORDER", entityId = "#poId")
+    public PurchaseOrderResponse close(UUID poId) {
+        return closeInternal(poId).body();
+    }
+
+    private VersionedPoResponse createInternal(CreatePurchaseOrderRequest request) {
+        String normalizedPoNumber = request.poNumber().trim().toUpperCase(Locale.ROOT);
+        if (purchaseOrderRepository.existsByPoNumberIgnoreCase(normalizedPoNumber)) {
+            throw new BusinessException(
+                    ErrorCode.DUPLICATE_RESOURCE,
+                    "Số đơn đặt hàng đã tồn tại: " + normalizedPoNumber
+            );
+        }
+
+        if (!supplierRepository.existsById(request.supplierId())) {
+            throw new BusinessException(
+                    ErrorCode.RESOURCE_NOT_FOUND,
+                    "Không tìm thấy nhà cung cấp: " + request.supplierId()
+            );
+        }
+
+        PurchaseOrder po = new PurchaseOrder(
+                normalizedPoNumber,
+                request.supplierId(),
+                request.orderDate(),
+                request.currency()
+        );
+
+        for (PurchaseOrderLineRequest lineReq : request.lines()) {
+            PurchaseOrderLine line = new PurchaseOrderLine(
+                    lineReq.lineNo(),
+                    lineReq.itemCode(),
+                    lineReq.description(),
+                    lineReq.orderedQty(),
+                    lineReq.unitPrice(),
+                    lineReq.vatRate()
+            );
+            po.addLine(line);
+        }
+
+        PurchaseOrder saved = createOrder(po);
+        Map<UUID, CapacitySnapshot> capacityMap = loadCapacityMap(saved.getLines());
+        return new VersionedPoResponse(PurchaseOrderResponse.from(saved, capacityMap), saved.getVersion());
+    }
+
+    private VersionedPoResponse closeInternal(UUID poId) {
+        PurchaseOrder po = purchaseOrderRepository.findWithLinesById(poId)
+                .orElseThrow(() -> new BusinessException(
+                        ErrorCode.NOT_FOUND,
+                        "Không tìm thấy đơn đặt hàng: " + poId
                 ));
 
         if (po.getStatus() == PoStatus.CLOSED) {
             throw new BusinessException(
                     ErrorCode.INVALID_STATE_TRANSITION,
-                    "Đơn đặt hàng đã ở trạng thái CLOSED"
+                    "Đơn đặt hàng " + po.getPoNumber() + " đã ở trạng thái CLOSED"
             );
         }
 
-        List<UUID> lineIds = po.getLines().stream().map(PurchaseOrderLine::getId).toList();
-        boolean hasActiveReservation = capacityRepository.findAllByPoLineIdIn(lineIds).stream()
-                .anyMatch(cap -> cap.getReservedQty().compareTo(BigDecimal.ZERO) > 0
-                        || cap.getReservedAmount().compareTo(BigDecimal.ZERO) > 0);
-
-        if (hasActiveReservation) {
-            throw new BusinessException(
-                    ErrorCode.INVALID_STATE_TRANSITION,
-                    "Không thể đóng đơn đặt hàng khi vẫn còn dòng hàng đang giữ chỗ (reserved) chưa xử lý"
-            );
-        }
+        Map<UUID, CapacitySnapshot> beforeCapacityMap = loadCapacityMap(po.getLines());
+        AuditContextHolder.setManualBeforeSnapshot(
+                snapshotMapper.toSnapshotMap(PurchaseOrderResponse.from(po, beforeCapacityMap))
+        );
 
         po.changeStatus(PoStatus.CLOSED);
         PurchaseOrder saved = purchaseOrderRepository.saveAndFlush(po);
-        return buildDetailResponse(saved);
+        Map<UUID, CapacitySnapshot> afterCapacityMap = loadCapacityMap(saved.getLines());
+        return new VersionedPoResponse(PurchaseOrderResponse.from(saved, afterCapacityMap), saved.getVersion());
     }
 
-    private PurchaseOrderResponse buildDetailResponse(PurchaseOrder po) {
-        List<UUID> lineIds = po.getLines().stream().map(PurchaseOrderLine::getId).toList();
-        Map<UUID, CapacitySnapshot> capacityMap = capacityRepository.findAllByPoLineIdIn(lineIds).stream()
+    private Map<UUID, CapacitySnapshot> loadCapacityMap(List<PurchaseOrderLine> lines) {
+        List<UUID> lineIds = lines.stream().map(PurchaseOrderLine::getId).toList();
+        if (lineIds.isEmpty()) {
+            return Map.of();
+        }
+        return capacityRepository.findAllByPoLineIdIn(lineIds).stream()
                 .collect(Collectors.toMap(PoLineCapacity::getPoLineId, PoLineCapacity::toSnapshot));
-        return PurchaseOrderResponse.from(po, capacityMap);
     }
 }

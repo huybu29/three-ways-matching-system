@@ -1,28 +1,47 @@
 package com.tmw.backend.matching.entity;
 
+import java.math.BigDecimal;
+import java.util.UUID;
+
+import static com.tmw.backend.common.decimal.DecimalScales.MONEY_SCALE;
+import static com.tmw.backend.common.decimal.DecimalScales.PCT_SCALE;
+import static com.tmw.backend.common.decimal.DecimalScales.QTY_SCALE;
+import static com.tmw.backend.common.decimal.DecimalScales.ROUNDING;
 import com.tmw.backend.common.entity.BaseEntity;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.matching.api.AllocationState;
-import com.tmw.backend.matching.variance.VarianceResult;
 import com.tmw.backend.matching.api.MatchType;
-import jakarta.persistence.*;
+import com.tmw.backend.matching.variance.VarianceResult;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.Index;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-import java.math.BigDecimal;
-import java.util.UUID;
-
-import static com.tmw.backend.common.decimal.DecimalScales.*;
-
 @Entity
-@Table(name = "match_line", uniqueConstraints = {
-        @UniqueConstraint(
-                name = "uk_match_line_match_inv_line_po_line",
-                columnNames = {"match_id", "invoice_line_id", "po_line_id"}
-        )
-})
+@Table(
+        name = "match_line",
+        uniqueConstraints = {
+                @UniqueConstraint(
+                        name = "uk_match_line_match_inv_line_po_line",
+                        columnNames = {"match_id", "invoice_line_id", "po_line_id"}
+                )
+        },
+        indexes = {
+                @Index(name = "idx_match_line_po_line_alloc_state", columnList = "po_line_id, allocation_state"),
+                @Index(name = "idx_match_line_grn_line_alloc_state", columnList = "grn_line_id, allocation_state")
+        }
+)
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class MatchLine extends BaseEntity {

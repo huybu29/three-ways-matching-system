@@ -1,18 +1,20 @@
 package com.tmw.backend.allocation.repository;
 
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
+import java.math.BigDecimal;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-import jakarta.persistence.LockModeType;
-import org.springframework.data.jpa.repository.Lock;
-import java.util.Collection;
-import java.util.List;
 
-import java.math.BigDecimal;
-import java.util.Optional;
-import java.util.UUID;
+import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
+
+import jakarta.persistence.LockModeType;
 
 public interface PoLineCapacityRepository extends JpaRepository<PoLineCapacity, UUID> {
 
@@ -30,12 +32,18 @@ public interface PoLineCapacityRepository extends JpaRepository<PoLineCapacity, 
             WHERE c.poLineId = :poLineId
               AND (c.allocatedQty + c.reservedQty + :qty) <= c.orderedQty
               AND (c.allocatedAmount + c.reservedAmount + :amount) <= c.orderedAmount
+              AND (:requireGrn = false OR (c.allocatedQty + c.reservedQty + :qty) <= c.receivedQty)
             """)
     int conditionalReserve(
             @Param("poLineId") UUID poLineId,
             @Param("qty") BigDecimal qty,
-            @Param("amount") BigDecimal amount
+            @Param("amount") BigDecimal amount,
+            @Param("requireGrn") boolean requireGrn
     );
+
+    default int conditionalReserve(UUID poLineId, BigDecimal qty, BigDecimal amount) {
+        return conditionalReserve(poLineId, qty, amount, false);
+    }
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""

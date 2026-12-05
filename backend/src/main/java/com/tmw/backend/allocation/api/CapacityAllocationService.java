@@ -8,6 +8,8 @@ public interface CapacityAllocationService {
 
     CapacitySnapshot reserve(UUID poLineId, BigDecimal qty, BigDecimal amount);
 
+    CapacitySnapshot reserve(UUID poLineId, BigDecimal qty, BigDecimal amount, boolean requireGrn);
+
     CapacitySnapshot confirm(UUID poLineId, BigDecimal qty, BigDecimal amount);
 
     CapacitySnapshot release(UUID poLineId, BigDecimal qty, BigDecimal amount);

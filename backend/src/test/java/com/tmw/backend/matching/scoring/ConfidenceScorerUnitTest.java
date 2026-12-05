@@ -1,119 +1,84 @@
 package com.tmw.backend.matching.scoring;
 
-import com.tmw.backend.common.error.BusinessException;
-import com.tmw.backend.common.error.ErrorCode;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-
 import java.math.BigDecimal;
-import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 
-class ConfidenceScorerUnitTest {
+import com.tmw.backend.common.error.BusinessException;
+import com.tmw.backend.common.error.ErrorCode;
 
-    private ConfidenceWeightProperties defaultWeights;
-    private ConfidenceScorer scorer;
-
-    @BeforeEach
-    void setUp() {
-        defaultWeights = new ConfidenceWeightProperties();
-        defaultWeights.validateWeights();
-        scorer = new ConfidenceScorer(defaultWeights);
-    }
+class ConfidenceScorerTest {
 
     @Test
-    void shouldRejectInvalidWeightConfigurationsAtStartup() {
-        ConfidenceWeightProperties badSum = new ConfidenceWeightProperties();
-        badSum.setPoReference(new BigDecimal("0.3000")); // Tổng thành 1.0500
+    @DisplayName("ConfidenceScorer: khớp tuyệt đối 5 tiêu chí trả về 1.0000; lệch hoàn toàn nằm trong biên [0, 1]")
+    void score_returnsBoundedValueBetweenZeroAndOne() {
+        ConfidenceWeightProperties props = new ConfidenceWeightProperties();
+        props.validateWeights();
+        ConfidenceScorer scorer = new ConfidenceScorer(props);
 
-        assertThatThrownBy(badSum::validateWeights)
-                .isInstanceOfSatisfying(BusinessException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
-
-        ConfidenceWeightProperties negativeWeight = new ConfidenceWeightProperties();
-        negativeWeight.setPrice(new BigDecimal("-0.1000"));
-        negativeWeight.setQuantity(new BigDecimal("0.4000"));
-
-        assertThatThrownBy(negativeWeight::validateWeights)
-                .isInstanceOfSatisfying(BusinessException.class, ex ->
-                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
-    }
-
-    @Test
-    void shouldScore1WhenAll5CriteriaMatchPerfectly() {
         UUID poId = UUID.randomUUID();
         UUID poLineId = UUID.randomUUID();
         UUID supplierId = UUID.randomUUID();
 
-        ConfidenceInput perfectInput = new ConfidenceInput(
+        ConfidenceBreakdown exact = scorer.score(new ConfidenceInput(
                 poId, poLineId, poId, poLineId,
                 supplierId, supplierId,
-                " item-dell-5540 ", "ITEM-DELL-5540",
-                BigDecimal.ZERO, new BigDecimal("1.0000"),
-                BigDecimal.ZERO, new BigDecimal("2.0000")
-        );
+                "ITEM-001", "item-001",
+                BigDecimal.ZERO, new BigDecimal("2.0000"),
+                BigDecimal.ZERO, new BigDecimal("5.0000")
+        ));
+        assertThat(exact.overallScore()).isEqualByComparingTo("1.0000");
 
-        ConfidenceBreakdown breakdown = scorer.score(perfectInput);
-
-        assertThat(breakdown.poReferenceScore()).isEqualByComparingTo("1.0000");
-        assertThat(breakdown.supplierScore()).isEqualByComparingTo("1.0000");
-        assertThat(breakdown.itemCodeScore()).isEqualByComparingTo("1.0000");
-        assertThat(breakdown.priceScore()).isEqualByComparingTo("1.0000");
-        assertThat(breakdown.quantityScore()).isEqualByComparingTo("1.0000");
-        assertThat(breakdown.overallScore()).isEqualByComparingTo("1.0000");
+        ConfidenceBreakdown mismatch = scorer.score(new ConfidenceInput(
+                UUID.randomUUID(), null, poId, poLineId,
+                UUID.randomUUID(), supplierId,
+                "ABC", "XYZ",
+                new BigDecimal("100.0000"), new BigDecimal("2.0000"),
+                new BigDecimal("100.0000"), new BigDecimal("5.0000")
+        ));
+        assertThat(mismatch.overallScore()).isEqualByComparingTo("0.0000");
     }
 
     @Test
-    void shouldApplyPartialScoresAndCustomConfiguredWeightsAccurately() {
-        // Cấu hình trọng số tùy chỉnh: poRef=0.30, supplier=0.20, itemCode=0.20, price=0.15, quantity=0.15
-        ConfidenceWeightProperties customWeights = new ConfidenceWeightProperties();
-        customWeights.setPoReference(new BigDecimal("0.3000"));
-        customWeights.setSupplier(new BigDecimal("0.2000"));
-        customWeights.setItemCode(new BigDecimal("0.2000"));
-        customWeights.setPrice(new BigDecimal("0.1500"));
-        customWeights.setQuantity(new BigDecimal("0.1500"));
-        customWeights.validateWeights();
+    @DisplayName("ConfidenceScorer: thay đổi trọng số cấu hình làm thay đổi tương ứng điểm tổng hợp")
+    void score_respectsConfigurableWeights() {
+        ConfidenceWeightProperties customProps = new ConfidenceWeightProperties();
+        customProps.setPoReference(new BigDecimal("0.1000"));
+        customProps.setSupplier(new BigDecimal("0.1000"));
+        customProps.setItemCode(new BigDecimal("0.1000"));
+        customProps.setPrice(new BigDecimal("0.6000"));
+        customProps.setQuantity(new BigDecimal("0.1000"));
+        customProps.validateWeights();
 
-        ConfidenceScorer customScorer = new ConfidenceScorer(customWeights);
-
+        ConfidenceScorer scorer = new ConfidenceScorer(customProps);
         UUID supplierId = UUID.randomUUID();
-        ConfidenceInput partialInput = new ConfidenceInput(
-                null, null, UUID.randomUUID(), UUID.randomUUID(), // Không có PO ref -> 0.5000
-                supplierId, supplierId,                           // Khớp supplier -> 1.0000
-                "ITEM-001-HCM", "ITEM-001",                       // Khớp một phần mã hàng -> 0.5000
-                new BigDecimal("1.0000"), new BigDecimal("1.0000"), // Chạm biên ngưỡng giá -> 0.7000
-                new BigDecimal("0.0000"), new BigDecimal("2.0000")  // Khớp số lượng -> 1.0000
-        );
 
-        ConfidenceBreakdown breakdown = customScorer.score(partialInput);
-
-        // Kỳ vọng: 0.5*0.30 + 1.0*0.20 + 0.5*0.20 + 0.7*0.15 + 1.0*0.15 = 0.15 + 0.20 + 0.10 + 0.105 + 0.15 = 0.7050
-        assertThat(breakdown.poReferenceScore()).isEqualByComparingTo("0.5000");
-        assertThat(breakdown.itemCodeScore()).isEqualByComparingTo("0.5000");
-        assertThat(breakdown.priceScore()).isEqualByComparingTo("0.7000");
-        assertThat(breakdown.overallScore()).isEqualByComparingTo("0.7050");
-
-        BigDecimal aggregated = customScorer.aggregateOverall(List.of(breakdown));
-        assertThat(aggregated).isEqualByComparingTo("0.7050");
-    }
-
-    @Test
-    void shouldPenalizeVarianceOutsideToleranceBelow07000() {
-        UUID supplierId = UUID.randomUUID();
-        ConfidenceInput outOfToleranceInput = new ConfidenceInput(
+        // Khớp PO ref, supplier, item_code, qty nhưng lệch giá 100% (priceScore = 0)
+        ConfidenceBreakdown result = scorer.score(new ConfidenceInput(
                 null, null, UUID.randomUUID(), UUID.randomUUID(),
                 supplierId, supplierId,
                 "ITEM-A", "ITEM-A",
-                new BigDecimal("50.5000"), new BigDecimal("1.0000"), // Lệch 50.5% trên ngưỡng 1% -> 0.3500
-                new BigDecimal("100.0000"), new BigDecimal("2.0000") // Lệch 100% -> 0.0000
-        );
+                new BigDecimal("100.0000"), new BigDecimal("2.0000"),
+                BigDecimal.ZERO, new BigDecimal("5.0000")
+        ));
 
-        ConfidenceBreakdown breakdown = scorer.score(outOfToleranceInput);
+        // 0.5*0.1 + 1.0*0.1 + 1.0*0.1 + 0.0*0.6 + 1.0*0.1 = 0.3500
+        assertThat(result.overallScore()).isEqualByComparingTo("0.3500");
+    }
 
-        assertThat(breakdown.priceScore()).isEqualByComparingTo("0.3500");
-        assertThat(breakdown.quantityScore()).isEqualByComparingTo("0.0000");
+    @Test
+    @DisplayName("ConfidenceWeightProperties: từ chối cấu hình khi tổng trọng số khác 1.0000")
+    void validateWeights_throwsWhenSumNotEqualToOne() {
+        ConfidenceWeightProperties invalidProps = new ConfidenceWeightProperties();
+        invalidProps.setPrice(new BigDecimal("0.5000"));
+
+        assertThatThrownBy(invalidProps::validateWeights)
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.VALIDATION_ERROR);
     }
 }

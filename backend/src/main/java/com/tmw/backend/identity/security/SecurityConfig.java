@@ -1,8 +1,10 @@
 package com.tmw.backend.identity.security;
 
-import com.tmw.backend.common.filter.TraceIdFilter;
+import java.util.List;
+
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -13,6 +15,8 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
@@ -22,7 +26,10 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 
-import java.util.List;
+import com.tmw.backend.common.filter.IdempotencyFilter;
+import com.tmw.backend.common.filter.TraceIdFilter;
+import com.tmw.backend.common.security.CurrentActorProvider;
+import com.tmw.backend.identity.api.AuthenticatedUser;
 
 @Configuration
 @EnableWebSecurity
@@ -31,17 +38,20 @@ public class SecurityConfig {
 
     private final TraceIdFilter traceIdFilter;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
+    private final IdempotencyFilter idempotencyFilter;
     private final HandlerExceptionResolver exceptionResolver;
     private final List<String> allowedOrigins;
 
     public SecurityConfig(
             TraceIdFilter traceIdFilter,
             JwtAuthenticationFilter jwtAuthenticationFilter,
+            IdempotencyFilter idempotencyFilter,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver exceptionResolver,
             @Value("${app.cors.allowed-origins:http://localhost:3000}") List<String> allowedOrigins
     ) {
         this.traceIdFilter = traceIdFilter;
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
+        this.idempotencyFilter = idempotencyFilter;
         this.exceptionResolver = exceptionResolver;
         this.allowedOrigins = allowedOrigins;
     }
@@ -70,9 +80,28 @@ public class SecurityConfig {
                 )
             )
             .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
-            .addFilterBefore(traceIdFilter, JwtAuthenticationFilter.class);
+            .addFilterBefore(traceIdFilter, JwtAuthenticationFilter.class)
+            .addFilterAfter(idempotencyFilter, JwtAuthenticationFilter.class);
 
         return http.build();
+    }
+
+    @Bean
+    public FilterRegistrationBean<IdempotencyFilter> idempotencyFilterRegistration(IdempotencyFilter filter) {
+        FilterRegistrationBean<IdempotencyFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    public CurrentActorProvider currentActorProvider() {
+        return () -> {
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getPrincipal() instanceof AuthenticatedUser user) {
+                return user.id().toString();
+            }
+            return (auth != null && auth.getName() != null) ? auth.getName() : "ANONYMOUS";
+        };
     }
 
     @Bean
@@ -81,8 +110,7 @@ public class SecurityConfig {
         config.setAllowedOrigins(allowedOrigins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Idempotency-Key", "If-Match", "X-Trace-Id"));
-        // Bắt buộc expose ETag và Retry-After để Axios Interceptor phía Next.js đọc được
-        config.setExposedHeaders(List.of("ETag", "Retry-After", "X-Trace-Id"));
+        config.setExposedHeaders(List.of("ETag", "Retry-After", "X-Trace-Id", "X-Idempotency-Replayed"));
         config.setAllowCredentials(true);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();

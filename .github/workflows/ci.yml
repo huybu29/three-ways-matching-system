@@ -1,58 +1,93 @@
-name: Monorepo CI Gate
-
-on:
-  pull_request:
-    branches: [ "develop", "main" ]
-
-jobs:
-  backend-verify:
-    name: Backend Build & Concurrency Tests
+qa-newman-e2e:
+    name: QA Postman / Newman E2E Suite
     runs-on: ubuntu-latest
+    needs: backend-build-and-test
     services:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_DB: three_way_matching_test
+          POSTGRES_DB: three_way_matching
           POSTGRES_USER: twm_admin
           POSTGRES_PASSWORD: twm_secret_2026
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U twm_admin -d three_way_matching"
           --health-interval 5s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
       redis:
         image: redis:7-alpine
         ports:
           - 6379:6379
+        options: >-
+          --health-cmd "redis-cli --no-auth-warning -a twm_redis_2026 ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+        env:
+          REDIS_ARGS: "--requirepass twm_redis_2026"
 
     steps:
       - uses: actions/checkout@v4
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+
+      - uses: actions/setup-java@v4
         with:
-          java-version: '17'
-          distribution: 'temurin'
+          distribution: temurin
+          java-version: 21
           cache: maven
-      - name: Run Maven Verify
-        working-directory: ./backend
-        run: ./mvnw clean test -B
 
-  frontend-verify:
-    name: Frontend Lint & Typecheck
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install & Build
-        working-directory: ./frontend
+          node-version: 20
+
+      - name: Install Newman
+        run: npm install -g newman
+
+      - name: Package Backend Jar
+        working-directory: backend
+        run: mvn package -DskipTests
+
+      - name: Boot Backend & Wait for Healthcheck
+        working-directory: backend
+        env:
+          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/three_way_matching
+          SPRING_DATASOURCE_USERNAME: twm_admin
+          SPRING_DATASOURCE_PASSWORD: twm_secret_2026
+          SPRING_DATA_REDIS_HOST: localhost
+          SPRING_DATA_REDIS_PORT: 6379
+          SPRING_DATA_REDIS_PASSWORD: twm_redis_2026
+          APP_JWT_SECRET: ci-super-secret-jwt-key-minimum-32-bytes-long
         run: |
-          npm ci
-          npm run lint
-          npm run build
+          nohup java -jar target/*.jar > backend.log 2>&1 &
+          for i in {1..30}; do
+            if curl -sf http://localhost:8080/actuator/health > /dev/null; then
+              echo "Backend is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          cat backend.log
+          exit 1
+
+      - name: Run 01 - Auth & Master Data Collection
+        run: |
+          newman run qa/postman/01-auth-and-masterdata.postman_collection.json \
+            -e qa/postman/ci.postman_environment.json \
+            --export-environment qa/postman/ci.postman_environment.json \
+            --reporters cli,junit \
+            --reporter-junit-export reports/newman-01-masterdata.xml
+
+      - name: Run 02 - Documents E2E Collection
+        run: |
+          newman run qa/postman/02-documents.postman_collection.json \
+            -e qa/postman/ci.postman_environment.json \
+            --reporters cli,junit \
+            --reporter-junit-export reports/newman-02-documents.xml
+
+      - name: Upload Newman JUnit Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: newman-e2e-reports
+          path: reports/*.xml

@@ -1,13 +1,9 @@
 package com.tmw.backend.purchaseorder.controller;
 
-import com.tmw.backend.common.pagination.CursorResponse;
-import com.tmw.backend.purchaseorder.PoStatus;
-import com.tmw.backend.purchaseorder.dto.CreatePurchaseOrderRequest;
-import com.tmw.backend.purchaseorder.dto.PurchaseOrderResponse;
-import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
-import jakarta.validation.Valid;
-import lombok.RequiredArgsConstructor;
+import java.util.UUID;
+
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -15,10 +11,18 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.UUID;
+import com.tmw.backend.allocation.api.CapacitySnapshot;
+import com.tmw.backend.common.pagination.CursorResponse;
+import com.tmw.backend.purchaseorder.PoStatus;
+import com.tmw.backend.purchaseorder.dto.CreatePurchaseOrderRequest;
+import com.tmw.backend.purchaseorder.dto.PurchaseOrderResponse;
+import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
+import com.tmw.backend.purchaseorder.service.PurchaseOrderService.VersionedPoResponse;
+
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 
 @RestController
 @RequestMapping("/api/purchase-orders")
@@ -40,21 +44,38 @@ public class PurchaseOrderController {
     }
 
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAnyRole('ADMIN', 'MATCHER')")
-    public PurchaseOrderResponse create(@Valid @RequestBody CreatePurchaseOrderRequest request) {
-        return purchaseOrderService.create(request);
+    public ResponseEntity<PurchaseOrderResponse> create(@Valid @RequestBody CreatePurchaseOrderRequest request) {
+        VersionedPoResponse created = purchaseOrderService.createWithVersion(request);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .eTag("\"" + created.version() + "\"")
+                .body(created.body());
     }
 
     @GetMapping("/{poId}")
     @PreAuthorize("hasAnyRole('ADMIN', 'MATCHER', 'APPROVER', 'POSTER', 'AUDITOR')")
-    public PurchaseOrderResponse get(@PathVariable UUID poId) {
-        return purchaseOrderService.getById(poId);
+    public ResponseEntity<PurchaseOrderResponse> get(@PathVariable UUID poId) {
+        VersionedPoResponse found = purchaseOrderService.getWithVersion(poId);
+        return ResponseEntity.ok()
+                .eTag("\"" + found.version() + "\"")
+                .body(found.body());
+    }
+
+    @GetMapping("/{poId}/lines/{lineId}/capacity")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MATCHER', 'APPROVER', 'POSTER', 'AUDITOR')")
+    public ResponseEntity<CapacitySnapshot> getLineCapacity(
+            @PathVariable UUID poId,
+            @PathVariable UUID lineId
+    ) {
+        return ResponseEntity.ok(purchaseOrderService.getLineCapacity(poId, lineId));
     }
 
     @PostMapping("/{poId}/close")
     @PreAuthorize("hasAnyRole('ADMIN', 'APPROVER')")
-    public PurchaseOrderResponse close(@PathVariable UUID poId) {
-        return purchaseOrderService.close(poId);
+    public ResponseEntity<PurchaseOrderResponse> close(@PathVariable UUID poId) {
+        VersionedPoResponse closed = purchaseOrderService.closeWithVersion(poId);
+        return ResponseEntity.ok()
+                .eTag("\"" + closed.version() + "\"")
+                .body(closed.body());
     }
 }

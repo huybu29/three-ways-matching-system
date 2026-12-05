@@ -18,7 +18,16 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:twm_redis_2026}
-
+  tmw:
+    matching:
+      confidence:
+        weights:
+          po-reference: 0.2500
+          supplier: 0.2500
+          item-code: 0.2000
+          price: 0.1500
+          quantity: 0.1500
+  
 app:
   jwt:
     secret: ${JWT_SECRET:tmw-three-way-matching-super-secret-key-2026-minimum-32-chars}
