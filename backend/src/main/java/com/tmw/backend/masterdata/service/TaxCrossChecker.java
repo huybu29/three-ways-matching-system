@@ -1,6 +1,7 @@
 package com.tmw.backend.masterdata.service;
 
-import com.tmw.backend.masterdata.service.TaxFinding.TaxFindingType;
+import com.tmw.backend.masterdata.api.TaxFinding;
+import com.tmw.backend.masterdata.api.TaxFinding.TaxFindingType;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -15,7 +16,10 @@ import java.util.UUID;
 @Component
 public class TaxCrossChecker {
 
-    public record VatLine(UUID invoiceLineId, BigDecimal invoiceVatRate, BigDecimal poVatRate) {
+    public record VatLine(UUID invoiceLineId, UUID poLineId, BigDecimal invoiceVatRate, BigDecimal poVatRate) {
+        public VatLine(UUID invoiceLineId, BigDecimal invoiceVatRate, BigDecimal poVatRate) {
+            this(invoiceLineId, null, invoiceVatRate, poVatRate);
+        }
     }
 
     public List<TaxFinding> check(String supplierTaxCode, String invoiceTaxCode, List<VatLine> lines) {
@@ -24,7 +28,7 @@ public class TaxCrossChecker {
         String expectedTax = normalizeTaxCode(supplierTaxCode);
         String actualTax = normalizeTaxCode(invoiceTaxCode);
         if (expectedTax == null || !expectedTax.equals(actualTax)) {
-            findings.add(new TaxFinding(TaxFindingType.TAX_CODE_MISMATCH, null, expectedTax, actualTax,
+            findings.add(new TaxFinding(TaxFindingType.TAX_CODE_MISMATCH, null, null, expectedTax, actualTax,
                     "MST trên hóa đơn không khớp MST nhà cung cấp"));
         }
 
@@ -32,7 +36,7 @@ public class TaxCrossChecker {
             for (VatLine line : lines) {
                 if (line.invoiceVatRate() == null || line.poVatRate() == null
                         || line.invoiceVatRate().compareTo(line.poVatRate()) != 0) {
-                    findings.add(new TaxFinding(TaxFindingType.VAT_RATE_MISMATCH, line.invoiceLineId(),
+                    findings.add(new TaxFinding(TaxFindingType.VAT_RATE_MISMATCH, line.invoiceLineId(), line.poLineId(),
                             plain(line.poVatRate()), plain(line.invoiceVatRate()),
                             "Thuế suất VAT trên hóa đơn không khớp PO"));
                 }
