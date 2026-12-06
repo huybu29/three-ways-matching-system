@@ -2,7 +2,7 @@ package com.tmw.backend.masterdata;
 
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.masterdata.service.PolicySnapshot;
-import com.tmw.backend.masterdata.service.ToleranceEvaluation;
+import com.tmw.backend.masterdata.api.ToleranceEvaluation;
 import com.tmw.backend.masterdata.service.ToleranceEvaluationService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
