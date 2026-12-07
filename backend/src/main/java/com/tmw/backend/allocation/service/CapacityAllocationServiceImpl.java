@@ -9,8 +9,15 @@ import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
-import lombok.RequiredArgsConstructor;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.persistence.LockTimeoutException;
+import jakarta.persistence.PessimisticLockException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,11 +31,44 @@ import java.util.Map;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 public class CapacityAllocationServiceImpl implements CapacityAllocationService {
+
+    public static final String METRIC_CAPACITY_CONFLICT = "tmw.allocation.capacity.conflict.total";
+    public static final String METRIC_LOCK_WAIT = "tmw.allocation.lock.wait.total";
+    public static final String METRIC_RESERVE_DURATION = "tmw.allocation.reserve.duration";
 
     private final PoLineCapacityRepository capacityRepository;
     private final ApplicationEventPublisher eventPublisher;
+    private final Counter capacityConflictCounter;
+    private final Counter lockWaitCounter;
+    private final Timer reserveDurationTimer;
+
+    public CapacityAllocationServiceImpl(
+            PoLineCapacityRepository capacityRepository,
+            ApplicationEventPublisher eventPublisher
+    ) {
+        this(capacityRepository, eventPublisher, new SimpleMeterRegistry());
+    }
+
+    @Autowired
+    public CapacityAllocationServiceImpl(
+            PoLineCapacityRepository capacityRepository,
+            ApplicationEventPublisher eventPublisher,
+            MeterRegistry meterRegistry
+    ) {
+        this.capacityRepository = capacityRepository;
+        this.eventPublisher = eventPublisher;
+        MeterRegistry registry = (meterRegistry != null) ? meterRegistry : new SimpleMeterRegistry();
+        this.capacityConflictCounter = Counter.builder(METRIC_CAPACITY_CONFLICT)
+                .description("Tong so lan xung dot vuot han muc phan bo PO line")
+                .register(registry);
+        this.lockWaitCounter = Counter.builder(METRIC_LOCK_WAIT)
+                .description("Tong so lan giao dich gap tranh chap hoac timeout cho khoa DB")
+                .register(registry);
+        this.reserveDurationTimer = Timer.builder(METRIC_RESERVE_DURATION)
+                .description("Thoi gian xu ly giu cho han muc (reserve)")
+                .register(registry);
+    }
 
     @Override
     @Transactional
@@ -39,20 +79,29 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
     @Override
     @Transactional
     public CapacitySnapshot reserve(UUID poLineId, BigDecimal qty, BigDecimal amount, boolean requireGrn) {
-        validatePoLineId(poLineId);
-        BigDecimal normQty = normalizePositive(qty, "qty");
-        BigDecimal normAmount = normalizeNonNegative(amount, "amount");
+        Timer.Sample sample = Timer.start();
+        try {
+            validatePoLineId(poLineId);
+            BigDecimal normQty = normalizePositive(qty, "qty");
+            BigDecimal normAmount = normalizeNonNegative(amount, "amount");
 
-        int updatedRows = capacityRepository.conditionalReserve(poLineId, normQty, normAmount, requireGrn);
-        PoLineCapacity current = getCapacityOrThrow(poLineId);
+            int updatedRows = capacityRepository.conditionalReserve(poLineId, normQty, normAmount, requireGrn);
+            PoLineCapacity current = getCapacityOrThrow(poLineId);
 
-        if (updatedRows == 0) {
-            throw new AllocationCapacityExceededException(current.toSnapshot(), normQty, normAmount);
+            if (updatedRows == 0) {
+                capacityConflictCounter.increment();
+                throw new AllocationCapacityExceededException(current.toSnapshot(), normQty, normAmount);
+            }
+
+            CapacitySnapshot snapshot = current.toSnapshot();
+            eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
+            return snapshot;
+        } catch (PessimisticLockingFailureException | PessimisticLockException | LockTimeoutException ex) {
+            lockWaitCounter.increment();
+            throw ex;
+        } finally {
+            sample.stop(reserveDurationTimer);
         }
-
-        CapacitySnapshot snapshot = current.toSnapshot();
-        eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
-        return snapshot;
     }
 
     @Override
@@ -68,7 +117,7 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
         if (updatedRows == 0) {
             throw new BusinessException(
                     ErrorCode.INVALID_STATE_TRANSITION,
-                    "Số lượng hoặc giá trị xác nhận vượt quá phần đang giữ chỗ (reserved) của PO line: " + poLineId
+                    "So luong hoac gia tri xac nhan vuot qua phan dang giu cho (reserved) cua PO line: " + poLineId
             );
         }
 
@@ -90,7 +139,7 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
         if (updatedRows == 0) {
             throw new BusinessException(
                     ErrorCode.INVALID_STATE_TRANSITION,
-                    "Số lượng hoặc giá trị giải phóng vượt quá phần đang giữ chỗ (reserved) của PO line: " + poLineId
+                    "So luong hoac gia tri giai phong vuot qua phan dang giu cho (reserved) cua PO line: " + poLineId
             );
         }
 
@@ -112,7 +161,7 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
         if (updatedRows == 0) {
             throw new BusinessException(
                     ErrorCode.RESOURCE_NOT_FOUND,
-                    "Không tìm thấy dữ liệu hạn mức cho PO line: " + poLineId
+                    "Khong tim thay du lieu han muc cho PO line: " + poLineId
             );
         }
 
@@ -132,16 +181,15 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
     @Transactional
     public List<CapacitySnapshot> reserveBatch(List<AllocationLineRequest> items) {
         if (items == null || items.isEmpty()) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Danh sách dòng giữ chỗ không được để trống");
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Danh sach dong giu cho khong duoc de trong");
         }
         for (AllocationLineRequest item : items) {
             if (item == null) {
-                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Phần tử dòng giữ chỗ không được null");
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Phan tu dong giu cho khong duoc null");
             }
             validatePoLineId(item.poLineId());
         }
 
-        // Sắp xếp theo poLineId tăng dần trước khi cập nhật DB để chống Deadlock
         List<AllocationLineRequest> sortedItems = items.stream()
                 .sorted(Comparator.comparing(AllocationLineRequest::poLineId))
                 .toList();
@@ -163,26 +211,26 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
         return capacityRepository.findByPoLineId(poLineId)
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND,
-                        "Không tìm thấy dữ liệu hạn mức cho PO line: " + poLineId
+                        "Khong tim thay du lieu han muc cho PO line: " + poLineId
                 ));
     }
 
     private static void validatePoLineId(UUID poLineId) {
         if (poLineId == null) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "poLineId không được để trống");
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "poLineId khong duoc de trong");
         }
     }
 
     private static BigDecimal normalizePositive(BigDecimal value, String fieldName) {
         if (value == null || value.compareTo(BigDecimal.ZERO) <= 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Trường " + fieldName + " phải lớn hơn 0");
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Truong " + fieldName + " phai lon hon 0");
         }
         return value.setScale(4, RoundingMode.HALF_UP);
     }
 
     private static BigDecimal normalizeNonNegative(BigDecimal value, String fieldName) {
         if (value == null || value.compareTo(BigDecimal.ZERO) < 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Trường " + fieldName + " không được âm");
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Truong " + fieldName + " khong duoc am");
         }
         return value.setScale(4, RoundingMode.HALF_UP);
     }
