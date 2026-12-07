@@ -6,6 +6,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.MDC;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -20,6 +21,8 @@ import java.util.UUID;
 public class AuditRequestContextFilter extends OncePerRequestFilter {
 
     public static final String HEADER_REQUEST_ID = "X-Request-Id";
+    public static final String HEADER_TRACE_ID = "X-Trace-Id";
+    private static final String MDC_TRACE_ID_KEY = "traceId";
 
     @Override
     protected void doFilterInternal(
@@ -28,12 +31,13 @@ public class AuditRequestContextFilter extends OncePerRequestFilter {
             FilterChain filterChain
     ) throws ServletException, IOException {
         try {
-            String requestId = extractRequestId(request);
+            String requestId = extractTraceOrRequestId(request);
             String ipAddress = extractClientIp(request);
             UUID actorId = extractActorId();
             List<String> roles = extractActorRoles();
 
             response.setHeader(HEADER_REQUEST_ID, requestId);
+            response.setHeader(HEADER_TRACE_ID, requestId);
             AuditContextHolder.setContext(new AuditContext(actorId, roles, requestId, ipAddress));
 
             filterChain.doFilter(request, response);
@@ -42,7 +46,15 @@ public class AuditRequestContextFilter extends OncePerRequestFilter {
         }
     }
 
-    private static String extractRequestId(HttpServletRequest request) {
+    private static String extractTraceOrRequestId(HttpServletRequest request) {
+        String mdcTraceId = MDC.get(MDC_TRACE_ID_KEY);
+        if (mdcTraceId != null && !mdcTraceId.isBlank()) {
+            return mdcTraceId.trim();
+        }
+        String traceHeader = request.getHeader(HEADER_TRACE_ID);
+        if (traceHeader != null && !traceHeader.isBlank()) {
+            return traceHeader.trim();
+        }
         String header = request.getHeader(HEADER_REQUEST_ID);
         return (header != null && !header.isBlank()) ? header.trim() : UUID.randomUUID().toString();
     }

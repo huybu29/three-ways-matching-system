@@ -34,3 +34,7 @@ app:
     access-token-expiration-ms: 900000      # 15 phút
     refresh-token-expiration-ms: 604800000  # 7 ngày
     expiration-ms: 86400000                 # dự phòng nếu JwtTokenProvider dùng tên thuộc tính này
+
+logging:
+  pattern:
+    level: "%5p [traceId=%X{traceId:-}]"
