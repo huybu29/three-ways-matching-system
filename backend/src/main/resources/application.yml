@@ -52,3 +52,7 @@ app:
     access-token-expiration-ms: 900000
     refresh-token-expiration-ms: 604800000
     expiration-ms: 86400000
+
+logging:
+  pattern:
+    level: "%5p [traceId=%X{traceId:-}]"
