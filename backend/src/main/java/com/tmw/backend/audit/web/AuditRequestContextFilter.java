@@ -3,6 +3,7 @@ package com.tmw.backend.audit.web;
 import com.tmw.backend.audit.api.AuditContext;
 import com.tmw.backend.audit.api.AuditContextHolder;
 import jakarta.servlet.FilterChain;
+import org.slf4j.MDC;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -34,6 +35,7 @@ public class AuditRequestContextFilter extends OncePerRequestFilter {
             List<String> roles = extractActorRoles();
 
             response.setHeader(HEADER_REQUEST_ID, requestId);
+            response.setHeader("X-Trace-Id", requestId);
             AuditContextHolder.setContext(new AuditContext(actorId, roles, requestId, ipAddress));
 
             filterChain.doFilter(request, response);
@@ -43,6 +45,10 @@ public class AuditRequestContextFilter extends OncePerRequestFilter {
     }
 
     private static String extractRequestId(HttpServletRequest request) {
+        String mdcTraceId = MDC.get("traceId");
+        if (mdcTraceId != null && !mdcTraceId.isBlank()) return mdcTraceId.trim();
+        String traceHeader = request.getHeader("X-Trace-Id");
+        if (traceHeader != null && !traceHeader.isBlank()) return traceHeader.trim();
         String header = request.getHeader(HEADER_REQUEST_ID);
         return (header != null && !header.isBlank()) ? header.trim() : UUID.randomUUID().toString();
     }

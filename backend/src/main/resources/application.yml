@@ -4,6 +4,15 @@ spring:
     username: twm_admin
     password: twm_secret_2026
     driver-class-name: org.postgresql.Driver
+    hikari:
+      pool-name: TmwHikariPool
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:25}
+      minimum-idle: ${DB_POOL_MIN_IDLE:10}
+      connection-timeout: 5000
+      idle-timeout: 300000
+      max-lifetime: 1800000
+      leak-detection-threshold: 10000
+      connection-init-sql: "SET lock_timeout = '3000ms'; SET statement_timeout = '10000ms'"
   jpa:
     hibernate:
       ddl-auto: update
@@ -27,10 +36,23 @@ spring:
           item-code: 0.2000
           price: 0.1500
           quantity: 0.1500
-  
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  metrics:
+    tags:
+      application: three-ways-matching-backend
+
 app:
   jwt:
     secret: ${JWT_SECRET:tmw-three-way-matching-super-secret-key-2026-minimum-32-chars}
-    access-token-expiration-ms: 900000      # 15 phút
-    refresh-token-expiration-ms: 604800000  # 7 ngày
-    expiration-ms: 86400000                 # dự phòng nếu JwtTokenProvider dùng tên thuộc tính này
+    access-token-expiration-ms: 900000
+    refresh-token-expiration-ms: 604800000
+    expiration-ms: 86400000
+
+logging:
+  pattern:
+    level: "%5p [traceId=%X{traceId:-}]"
