@@ -25,6 +25,7 @@ public class ApprovalServiceImpl implements ApprovalService {
     private final MatchLifecycleApi matchLifecycleApi;
     private final InvoiceRepository invoiceRepository;
     private final CapacityAllocationService capacityAllocationService;
+    private final ApprovalPreconditionChecker approvalPreconditionChecker;
 
     @Override
     @Transactional
@@ -34,6 +35,7 @@ public class ApprovalServiceImpl implements ApprovalService {
         MatchProposal current = matchLifecycleApi.getMatch(command.matchId());
 
         assertApprovalSegregationOfDuties(current.invoiceId(), current.id(), command.actorId());
+        approvalPreconditionChecker.assertCanApprove(current);
 
         // Giai đoạn 4: bổ sung kiểm tra điều kiện phê duyệt ngoại lệ (hasVarianceException -> bắt buộc reason)
         // và cập nhật trạng thái ExceptionRecord liên quan trước khi chốt APPROVED.
