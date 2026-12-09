@@ -29,4 +29,5 @@ public interface MatchExceptionRepository extends JpaRepository<MatchException, 
     );
 
     List<MatchException> findAllByInvoiceIdAndStatus(UUID invoiceId, ExceptionStatus status);
+    List<MatchException> findAllByMatchIdAndStatus(UUID matchId, ExceptionStatus status);
 }

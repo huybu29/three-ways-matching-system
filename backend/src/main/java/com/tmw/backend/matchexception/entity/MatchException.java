@@ -129,6 +129,9 @@ public class MatchException extends BaseEntity {
     public void waive(UUID actorId, String note) {
         closeWithStatus(ExceptionStatus.WAIVED, actorId, note);
     }
+    public void dismiss(UUID actorId, String note) {
+        closeWithStatus(ExceptionStatus.DISMISSED, actorId, note);
+    }
 
     private void closeWithStatus(ExceptionStatus targetStatus, UUID actorId, String note) {
         if (this.status != ExceptionStatus.OPEN) {

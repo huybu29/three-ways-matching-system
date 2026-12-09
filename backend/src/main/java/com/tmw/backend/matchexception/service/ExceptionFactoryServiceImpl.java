@@ -1,7 +1,9 @@
 package com.tmw.backend.matchexception.service;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -15,6 +17,7 @@ import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.matchexception.api.CreateMatchExceptionCommand;
 import com.tmw.backend.matchexception.api.ExceptionFactoryService;
 import com.tmw.backend.matchexception.api.ExceptionStatus;
+import com.tmw.backend.matchexception.api.ExceptionType;
 import com.tmw.backend.matchexception.api.MatchExceptionDto;
 import com.tmw.backend.matchexception.entity.MatchException;
 import com.tmw.backend.matchexception.repository.MatchExceptionRepository;
@@ -27,6 +30,8 @@ import lombok.extern.slf4j.Slf4j;
 @RequiredArgsConstructor
 public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
 
+    public static final UUID SYSTEM_ACTOR_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
+
     private final MatchExceptionRepository exceptionRepository;
 
     @Override
@@ -37,6 +42,8 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "CreateMatchExceptionCommand không được null");
         }
 
+        Map<String, Object> normalizedDetails = normalizeDetails(command.exceptionType(), command.details());
+
         Optional<MatchException> existingOpen = exceptionRepository.findOpenByNaturalKey(
                 command.invoiceId(),
                 command.invoiceLineId(),
@@ -46,7 +53,7 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
 
         if (existingOpen.isPresent()) {
             MatchException current = existingOpen.get();
-            current.refreshOpenContext(command.matchId(), command.message(), command.details());
+            current.refreshOpenContext(command.matchId(), command.message(), normalizedDetails);
             MatchException updated = exceptionRepository.saveAndFlush(current);
             return updated.toDto();
         }
@@ -58,14 +65,13 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
                 command.matchId(),
                 command.exceptionType(),
                 command.message(),
-                command.details()
+                normalizedDetails
         );
 
         try {
             MatchException saved = exceptionRepository.saveAndFlush(created);
             return saved.toDto();
         } catch (DataIntegrityViolationException ex) {
-            // Xử lý race condition nếu một transaction song song vừa chèn cùng khóa tự nhiên OPEN
             log.debug("Phát hiện chèn đồng thời ngoại lệ OPEN cùng khóa tự nhiên, truy xuất bản ghi hiện có");
             return exceptionRepository.findOpenByNaturalKey(
                             command.invoiceId(),
@@ -116,5 +122,61 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
         }
         exceptionRepository.saveAllAndFlush(openExceptions);
         return openExceptions.size();
+    }
+
+    @Override
+    @Transactional
+    @Audited(action = "DISMISS_MATCH_EXCEPTIONS", entityType = "MATCH_EXCEPTION")
+    public int dismissOpenExceptionsByMatchId(UUID matchId, String reason) {
+        if (matchId == null) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "matchId không được để trống");
+        }
+        String effectiveReason = (reason == null || reason.isBlank())
+                ? "Tự động hủy ngoại lệ do Match bị hủy (system)"
+                : reason.trim();
+
+        List<MatchException> openExceptions = exceptionRepository
+                .findAllByMatchIdAndStatus(matchId, ExceptionStatus.OPEN);
+
+        if (openExceptions.isEmpty()) {
+            return 0;
+        }
+
+        for (MatchException ex : openExceptions) {
+            ex.dismiss(SYSTEM_ACTOR_ID, effectiveReason);
+        }
+        exceptionRepository.saveAllAndFlush(openExceptions);
+        return openExceptions.size();
+    }
+
+    private Map<String, Object> normalizeDetails(ExceptionType type, Map<String, Object> rawDetails) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        if (rawDetails != null) {
+            result.putAll(rawDetails);
+        }
+
+        result.putIfAbsent("expected", null);
+        result.putIfAbsent("actual", null);
+        result.putIfAbsent("suggested_action", defaultSuggestedAction(type));
+        return result;
+    }
+
+    private String defaultSuggestedAction(ExceptionType type) {
+        if (type == null) {
+            return "REVIEW_EXCEPTION";
+        }
+        return switch (type) {
+            case PRICE_VARIANCE -> "REVIEW_PRICE_VARIANCE";
+            case QTY_VARIANCE -> "VERIFY_QUANTITY_AND_GRN";
+            case MISSING_GRN -> "WAIT_OR_CONFIRM_GRN";
+            case CAPACITY_EXCEEDED -> "ADJUST_ALLOCATION_OR_PO";
+            case TAX_RATE_MISMATCH -> "VERIFY_VAT_RATE";
+            case TAX_CODE_MISMATCH -> "VERIFY_TAX_CODE";
+            case NO_CANDIDATE_PO -> "CHECK_PO_OR_MANUAL_MATCH";
+            case AMOUNT_VARIANCE -> "REVIEW_AMOUNT_VARIANCE";
+            case MISSING_PO -> "LINK_OR_CREATE_PO";
+            case DUPLICATE_INVOICE -> "CHECK_DUPLICATE_INVOICE";
+            case CURRENCY_MISMATCH -> "VERIFY_CURRENCY";
+        };
     }
 }
