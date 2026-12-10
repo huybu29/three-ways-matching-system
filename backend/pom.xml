@@ -42,12 +42,7 @@
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-webmvc</artifactId>
 		</dependency>
-		<dependency>
-			<groupId>com.tngtech.archunit</groupId>
-			<artifactId>archunit-junit5</artifactId>
-			<version>1.4.0</version>
-			<scope>test</scope>
-		</dependency>
+
 		<!-- Cache chính sách dung sai (BE-2 giai đoạn 2) -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

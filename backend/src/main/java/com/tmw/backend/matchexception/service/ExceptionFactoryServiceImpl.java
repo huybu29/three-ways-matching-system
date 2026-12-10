@@ -7,10 +7,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.tmw.backend.audit.aop.AuditSnapshotMapper;
+import com.tmw.backend.audit.api.AuditContextHolder;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
@@ -22,17 +25,29 @@ import com.tmw.backend.matchexception.api.MatchExceptionDto;
 import com.tmw.backend.matchexception.entity.MatchException;
 import com.tmw.backend.matchexception.repository.MatchExceptionRepository;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
 
-    public static final UUID SYSTEM_ACTOR_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
+    public static final UUID SYSTEM_ACTOR_ID = UUID.fromString("00000000-0000-0000-0000-000000000000");
 
     private final MatchExceptionRepository exceptionRepository;
+    private final AuditSnapshotMapper auditSnapshotMapper;
+
+    public ExceptionFactoryServiceImpl(MatchExceptionRepository exceptionRepository) {
+        this(exceptionRepository, null);
+    }
+
+    @Autowired
+    public ExceptionFactoryServiceImpl(
+            MatchExceptionRepository exceptionRepository,
+            AuditSnapshotMapper auditSnapshotMapper
+    ) {
+        this.exceptionRepository = exceptionRepository;
+        this.auditSnapshotMapper = auditSnapshotMapper;
+    }
 
     @Override
     @Transactional
@@ -53,6 +68,9 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
 
         if (existingOpen.isPresent()) {
             MatchException current = existingOpen.get();
+            if (auditSnapshotMapper != null) {
+                AuditContextHolder.setManualBeforeSnapshot(auditSnapshotMapper.toSnapshotMap(current.toDto()));
+            }
             current.refreshOpenContext(command.matchId(), command.message(), normalizedDetails);
             MatchException updated = exceptionRepository.saveAndFlush(current);
             return updated.toDto();
@@ -90,8 +108,23 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
         if (commands == null || commands.isEmpty()) {
             return List.of();
         }
-        List<MatchExceptionDto> results = new ArrayList<>(commands.size());
+
+        Map<NaturalKey, CreateMatchExceptionCommand> deduplicated = new LinkedHashMap<>();
         for (CreateMatchExceptionCommand command : commands) {
+            if (command == null) {
+                throw new BusinessException(ErrorCode.VALIDATION_ERROR, "CreateMatchExceptionCommand không được null");
+            }
+            NaturalKey key = new NaturalKey(
+                    command.invoiceId(),
+                    command.invoiceLineId(),
+                    command.poLineId(),
+                    command.exceptionType()
+            );
+            deduplicated.put(key, command);
+        }
+
+        List<MatchExceptionDto> results = new ArrayList<>(deduplicated.size());
+        for (CreateMatchExceptionCommand command : deduplicated.values()) {
             results.add(createOrGetOpen(command));
         }
         return List.copyOf(results);
@@ -99,13 +132,12 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
 
     @Override
     @Transactional
+
     public int autoCloseOpenExceptions(UUID invoiceId, UUID actorId, String reason) {
         if (invoiceId == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "invoiceId không được để trống");
         }
-        if (actorId == null) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "actorId không được để trống");
-        }
+        UUID effectiveActorId = (actorId != null) ? actorId : SYSTEM_ACTOR_ID;
         String effectiveReason = (reason == null || reason.isBlank())
                 ? "Tự động đóng ngoại lệ sau khi đối chiếu lại thành công"
                 : reason.trim();
@@ -118,7 +150,7 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
         }
 
         for (MatchException ex : openExceptions) {
-            ex.resolve(actorId, effectiveReason);
+            ex.waive(effectiveActorId, effectiveReason);
         }
         exceptionRepository.saveAllAndFlush(openExceptions);
         return openExceptions.size();
@@ -126,7 +158,7 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
 
     @Override
     @Transactional
-    @Audited(action = "DISMISS_MATCH_EXCEPTIONS", entityType = "MATCH_EXCEPTION")
+
     public int dismissOpenExceptionsByMatchId(UUID matchId, String reason) {
         if (matchId == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "matchId không được để trống");
@@ -178,5 +210,13 @@ public class ExceptionFactoryServiceImpl implements ExceptionFactoryService {
             case DUPLICATE_INVOICE -> "CHECK_DUPLICATE_INVOICE";
             case CURRENCY_MISMATCH -> "VERIFY_CURRENCY";
         };
+    }
+
+    private record NaturalKey(
+            UUID invoiceId,
+            UUID invoiceLineId,
+            UUID poLineId,
+            ExceptionType exceptionType
+    ) {
     }
 }
