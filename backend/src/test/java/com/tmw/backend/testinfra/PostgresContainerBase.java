@@ -22,7 +22,7 @@ public abstract class PostgresContainerBase {
         POSTGRES.start();
         Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
-                .locations("classpath:db/migration")
+                .locations("classpath:db/migration").repeatableSqlMigrationPrefix("DISABLED_R__")
                 .load()
                 .migrate();
     }

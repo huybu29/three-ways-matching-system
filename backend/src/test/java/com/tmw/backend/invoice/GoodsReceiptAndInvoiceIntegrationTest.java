@@ -57,7 +57,7 @@ import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
 class GoodsReceiptAndInvoiceIntegrationTest {
 
     @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine").withInitScript("db/migration/V2__create_idempotency_key.sql");
 
     @DynamicPropertySource
     static void registerPgProperties(DynamicPropertyRegistry registry) {
@@ -164,7 +164,7 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validGrnPayload))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.grn_number").value(grnNumber));
+                .andExpect(jsonPath("$.grn_number").value(grnNumber.toUpperCase()));
 
         CapacitySnapshot capAfter = capacityAllocationService.getSnapshot(po1LineId);
         assertThat(capAfter.receivedQty()).isEqualByComparingTo("30.0000");
@@ -175,8 +175,8 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, matcherToken)
                         .param("purchase_order_id", po1.getId().toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.items[0].grn_number").value(grnNumber));
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].grn_number").value(grnNumber.toUpperCase()));
     }
 
     @Test
@@ -275,12 +275,12 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                         .param("issue_date_to", "2026-11-30")
                         .param("limit", "1"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.has_more").value(true))
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.meta.has_next").value(true))
                 .andReturn();
 
         JsonNode page1Json = objectMapper.readTree(page1.getResponse().getContentAsString());
-        String nextCursor = page1Json.get("next_cursor").asText();
+        String nextCursor = page1Json.get("meta").get("next_cursor").asText();
 
         mockMvc.perform(get("/api/invoices")
                         .header(HttpHeaders.AUTHORIZATION, matcherToken)
@@ -288,8 +288,8 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                         .param("cursor", nextCursor)
                         .param("limit", "1"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1))
-                .andExpect(jsonPath("$.has_more").value(false));
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.meta.has_next").value(false));
 
         // 2. GET /api/invoices/{id} lấy ETag và thực hiện VOID qua If-Match
         MvcResult getInv1 = mockMvc.perform(get("/api/invoices/{id}", inv1Id)
