@@ -94,7 +94,12 @@ public interface PoLineCapacityRepository extends JpaRepository<PoLineCapacity, 
             @Param("qty") BigDecimal qty,
             @Param("amount") BigDecimal amount
     );
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT c FROM PoLineCapacity c WHERE c.poLineId = :poLineId")
     Optional<PoLineCapacity> findByPoLineIdForUpdate(@Param("poLineId") UUID poLineId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT c FROM PoLineCapacity c WHERE c.poLineId IN :poLineIds ORDER BY c.poLineId ASC")
+    List<PoLineCapacity> findAllByPoLineIdInForUpdate(@Param("poLineIds") Collection<UUID> poLineIds);
 }

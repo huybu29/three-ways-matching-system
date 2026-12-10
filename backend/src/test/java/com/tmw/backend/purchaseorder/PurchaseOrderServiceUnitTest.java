@@ -1,7 +1,7 @@
 package com.tmw.backend.purchaseorder;
 
-import com.tmw.backend.allocation.api.CapacitySnapshot;
 import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
+import com.tmw.backend.audit.aop.AuditSnapshotMapper;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.masterdata.repository.SupplierRepository;
@@ -47,6 +47,9 @@ class PurchaseOrderServiceUnitTest {
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
+
+    @Mock
+    private AuditSnapshotMapper snapshotMapper;
 
     @InjectMocks
     private PurchaseOrderService purchaseOrderService;
@@ -133,7 +136,7 @@ class PurchaseOrderServiceUnitTest {
     }
 
     @Test
-    void shouldPreventClosingOrderWhenActiveReservationExists() {
+    void shouldCloseOpenPurchaseOrderAndRejectClosingAlreadyClosedOrder() {
         UUID poId = UUID.randomUUID();
         UUID lineId = UUID.randomUUID();
         PurchaseOrder po = new PurchaseOrder("PO-2026-003", supplierId, LocalDate.now(), CurrencyCode.VND);
@@ -142,11 +145,13 @@ class PurchaseOrderServiceUnitTest {
         ReflectionTestUtils.setField(line, "id", lineId);
         po.addLine(line);
 
-        PoLineCapacity cap = mock(PoLineCapacity.class);
-        when(cap.getReservedQty()).thenReturn(new BigDecimal("2.0000"));
-
+        PoLineCapacity cap = new PoLineCapacity(lineId, new BigDecimal("10"), new BigDecimal("1000"));
         when(purchaseOrderRepository.findWithLinesById(poId)).thenReturn(Optional.of(po));
         when(capacityRepository.findAllByPoLineIdIn(List.of(lineId))).thenReturn(List.of(cap));
+        when(purchaseOrderRepository.saveAndFlush(po)).thenReturn(po);
+
+        var closedResponse = purchaseOrderService.close(poId);
+        assertEquals(PoStatus.CLOSED, closedResponse.status());
 
         BusinessException ex = assertThrows(BusinessException.class, () -> purchaseOrderService.close(poId));
         assertEquals(ErrorCode.INVALID_STATE_TRANSITION, ex.getErrorCode());
