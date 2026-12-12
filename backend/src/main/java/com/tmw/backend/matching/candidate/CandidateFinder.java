@@ -34,6 +34,9 @@ public class CandidateFinder {
     private static final BigDecimal HUNDRED = new BigDecimal("100");
     private static final UUID NON_MATCHING_PO_SENTINEL = UUID.fromString("00000000-0000-0000-0000-000000000000");
 
+    private static final java.time.LocalDate MIN_ORDER_DATE = java.time.LocalDate.of(1900, 1, 1);
+    private static final java.time.LocalDate MAX_ORDER_DATE = java.time.LocalDate.of(9999, 12, 31);
+
     private final PoCandidateQueryRepository queryRepository;
     private final ConfidenceScorer confidenceScorer;
 
@@ -64,8 +67,10 @@ public class CandidateFinder {
                 criteria.invoiceLinePoLineIdHint(),
                 criteria.supplierId(),
                 normalizedItemCode,
-                criteria.orderDateFrom(),
-                criteria.orderDateTo(),
+                // Không truyền null cho ngày: PostgreSQL không suy ra được kiểu của "? IS NULL" với tham số
+                // ngày (lỗi "could not determine data type of parameter"), nên thay null bằng biên rộng.
+                criteria.orderDateFrom() != null ? criteria.orderDateFrom() : MIN_ORDER_DATE,
+                criteria.orderDateTo() != null ? criteria.orderDateTo() : MAX_ORDER_DATE,
                 PageRequest.of(0, fetchSize)
         );
 

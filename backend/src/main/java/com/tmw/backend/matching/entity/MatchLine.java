@@ -23,20 +23,21 @@ import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
-import jakarta.persistence.UniqueConstraint;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+/**
+ * Một dòng ghép: dòng hóa đơn ↔ dòng PO (↔ dòng GRN nếu 3 chiều).
+ *
+ * <p>Duy nhất theo (match, invoice_line, po_line, grn_line) – cho phép tách một dòng hóa đơn trên cùng
+ * dòng PO thành nhiều dòng theo từng GRN (giao nhiều đợt, docs/design/be5-one-to-many-allocation-design.md 4.5).
+ * Ràng buộc DB là unique index NULLS NOT DISTINCT {@code uk_match_line_inv_po_grn} trong migration
+ * V202612121945; không khai báo ở @Table vì Hibernate không biểu diễn được NULLS NOT DISTINCT.</p>
+ */
 @Entity
 @Table(
         name = "match_line",
-        uniqueConstraints = {
-                @UniqueConstraint(
-                        name = "uk_match_line_match_inv_line_po_line",
-                        columnNames = {"match_id", "invoice_line_id", "po_line_id"}
-                )
-        },
         indexes = {
                 @Index(name = "idx_match_line_po_line_alloc_state", columnList = "po_line_id, allocation_state"),
                 @Index(name = "idx_match_line_grn_line_alloc_state", columnList = "grn_line_id, allocation_state")
@@ -150,7 +151,8 @@ public class MatchLine extends BaseEntity {
         this.invoiceUnitPrice = invoiceUnitPrice.setScale(MONEY_SCALE, ROUNDING);
         this.poUnitPrice = poUnitPrice.setScale(MONEY_SCALE, ROUNDING);
         this.matchedAmount = this.matchedQty.multiply(this.invoiceUnitPrice).setScale(MONEY_SCALE, ROUNDING);
-        this.allocationState = AllocationState.RESERVED;
+        // Dòng mới chưa giữ chỗ hạn mức; Match.markReserved() chuyển đồng loạt sang RESERVED.
+        this.allocationState = AllocationState.NONE;
     }
 
     public void applyVariance(VarianceResult r, boolean withinTolerance) {
@@ -177,19 +179,33 @@ public class MatchLine extends BaseEntity {
         this.lineNo = lineNo;
     }
 
+    void reserve() {
+        transitionAllocation(AllocationState.NONE, AllocationState.RESERVED);
+    }
+
     void release() {
-        if (allocationState == AllocationState.RESERVED) {
-            allocationState = AllocationState.RELEASED;
-        }
+        transitionAllocation(AllocationState.RESERVED, AllocationState.RELEASED);
     }
 
     void allocate() {
-        if (allocationState != AllocationState.RESERVED) {
+        transitionAllocation(AllocationState.RESERVED, AllocationState.ALLOCATED);
+    }
+
+    /** Cùng (dòng hóa đơn, dòng PO, dòng GRN) – khóa nghiệp vụ của một dòng ghép trong Match. */
+    boolean sameAllocationKey(MatchLine other) {
+        return invoiceLineId.equals(other.invoiceLineId)
+                && poLineId.equals(other.poLineId)
+                && java.util.Objects.equals(grnLineId, other.grnLineId);
+    }
+
+    private void transitionAllocation(AllocationState expected, AllocationState target) {
+        if (allocationState != expected) {
             throw new BusinessException(
                     ErrorCode.INVALID_STATE_TRANSITION,
-                    "Chỉ dòng ở trạng thái RESERVED mới được chuyển sang ALLOCATED, dòng " + getId() + " hiện là " + allocationState
+                    "Dòng đối chiếu " + getId() + " chỉ chuyển sang " + target
+                            + " khi đang ở " + expected + " (hiện tại: " + allocationState + ")"
             );
         }
-        allocationState = AllocationState.ALLOCATED;
+        allocationState = target;
     }
 }

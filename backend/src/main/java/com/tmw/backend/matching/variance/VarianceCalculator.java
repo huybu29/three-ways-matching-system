@@ -33,10 +33,13 @@ public class VarianceCalculator {
 
         // 1. Chênh lệch số lượng (dương = hóa đơn nhiều hơn tham chiếu, âm = hóa đơn ít hơn tham chiếu)
         BigDecimal qtyVariance = normMatchedQty.subtract(normRefQty).setScale(QTY_SCALE, ROUNDING);
-        BigDecimal qtyVariancePct = qtyVariance.abs()
-                .divide(normRefQty, INTERMEDIATE_SCALE, ROUNDING)
-                .multiply(HUNDRED)
-                .setScale(PCT_SCALE, ROUNDING);
+        // referenceQty = 0 (chưa có GRN / đã ghép hết) → tỷ lệ % không xác định, để null cho engine sinh MISSING_GRN
+        BigDecimal qtyVariancePct = normRefQty.signum() == 0
+                ? null
+                : qtyVariance.abs()
+                        .divide(normRefQty, INTERMEDIATE_SCALE, ROUNDING)
+                        .multiply(HUNDRED)
+                        .setScale(PCT_SCALE, ROUNDING);
 
         // 2. Chênh lệch đơn giá
         BigDecimal priceVariance = normInvPrice.subtract(normPoPrice).setScale(MONEY_SCALE, ROUNDING);
@@ -70,12 +73,16 @@ public class VarianceCalculator {
 
     /**
      * Đánh giá kết quả chênh lệch có nằm trong ngưỡng cho phép của TolerancePolicy hay không.
+     * Thiếu số lượng tham chiếu (referenceQty = 0) luôn bị coi là ngoài dung sai.
      */
     public boolean isWithinTolerance(VarianceResult result, ToleranceThreshold threshold) {
         if (result == null || threshold == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "VarianceResult và ToleranceThreshold không được null");
         }
 
+        if (result.qtyVariancePct() == null) {
+            return false;
+        }
         boolean qtyOk = result.qtyVariancePct().compareTo(threshold.qtyTolerancePct()) <= 0;
         boolean priceOk = result.priceVariancePct().compareTo(threshold.priceTolerancePct()) <= 0;
         boolean amountOk = threshold.amountToleranceAbs() == null
@@ -95,8 +102,9 @@ public class VarianceCalculator {
         if (matchedQty == null || matchedQty.signum() <= 0) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Số lượng hóa đơn đối chiếu (matchedQty) phải lớn hơn 0");
         }
-        if (referenceQty == null || referenceQty.signum() <= 0) {
-            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Số lượng tham chiếu (referenceQty) phải lớn hơn 0");
+        // referenceQty = 0 là hợp lệ (chưa nhận hàng) – chỉ từ chối null hoặc số âm
+        if (referenceQty == null || referenceQty.signum() < 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Số lượng tham chiếu (referenceQty) không được null hoặc âm");
         }
         if (invoiceUnitPrice == null || invoiceUnitPrice.signum() < 0) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Đơn giá hóa đơn (invoiceUnitPrice) không được null hoặc âm");

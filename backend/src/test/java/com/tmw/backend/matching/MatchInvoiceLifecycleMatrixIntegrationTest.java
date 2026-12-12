@@ -262,7 +262,8 @@ class MatchInvoiceLifecycleMatrixIntegrationTest {
         Supplier supplier = supplierRepository.save(new Supplier(
                 "SUP-" + suffix,
                 "NCC " + suffix,
-                "010" + Math.abs(suffix.hashCode() % 1_000_0000),
+                // MST phải đủ 10 chữ số (Supplier.TAX_CODE_PATTERN) → đệm số 0
+                "010" + String.format("%07d", Math.floorMod(suffix.hashCode(), 10_000_000)),
                 "TP. HCM"
         ));
 

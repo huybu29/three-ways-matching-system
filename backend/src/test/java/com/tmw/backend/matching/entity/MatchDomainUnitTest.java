@@ -1,6 +1,7 @@
 package com.tmw.backend.matching.entity;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,6 +56,8 @@ class MatchDomainUnitTest {
         assertThat(match.isHasVarianceException()).isTrue();
         assertThat(match.getStatus()).isEqualTo(MatchStatus.PROPOSED);
         assertThat(match.getAllocationState()).isEqualTo(AllocationState.NONE);
+        // Dòng mới chưa giữ chỗ: cùng trạng thái NONE với Match
+        assertThat(match.getLines()).allMatch(l -> l.getAllocationState() == AllocationState.NONE);
 
         // Không được chốt ALLOCATED khi chưa RESERVED
         assertThatThrownBy(match::markAllocated)
@@ -63,8 +66,16 @@ class MatchDomainUnitTest {
 
         // NONE -> RESERVED -> ALLOCATED và PROPOSED -> APPROVED
         match.markReserved();
-        match.applyTransition(MatchStatus.APPROVED, approverId, "Phát hiện lệch đơn giá 10% ở dòng 2");
+        assertThat(match.getLines()).allMatch(l -> l.getAllocationState() == AllocationState.RESERVED);
+
+        Instant approvedAt = Instant.parse("2026-11-27T02:00:00Z");
+        match.updateSummaryReason("Phát hiện lệch đơn giá 10% ở dòng 2");
+        match.applyTransition(MatchStatus.APPROVED, approverId, "Đồng ý lệch giá", approvedAt);
         match.markAllocated();
+        assertThat(match.getLines()).allMatch(l -> l.getAllocationState() == AllocationState.ALLOCATED);
+        assertThat(match.getApprovedAt()).isEqualTo(approvedAt);
+        // Lý do duyệt không ghi đè tóm tắt của engine
+        assertThat(match.getSummaryReason()).isEqualTo("Phát hiện lệch đơn giá 10% ở dòng 2");
 
         assertThat(match.getStatus()).isEqualTo(MatchStatus.APPROVED);
         assertThat(match.getApprovedBy()).isEqualTo(approverId);
@@ -75,6 +86,7 @@ class MatchDomainUnitTest {
         assertThat(proposal.invoiceId()).isEqualTo(invoiceId);
         assertThat(proposal.status()).isEqualTo(MatchStatus.APPROVED);
         assertThat(proposal.approvedBy()).isEqualTo(approverId);
+        assertThat(proposal.approvedAt()).isEqualTo(approvedAt);
         assertThat(proposal.allocationState()).isEqualTo(AllocationState.ALLOCATED);
         assertThat(proposal.hasVarianceException()).isTrue();
         assertThat(proposal.lines()).hasSize(2);
@@ -82,7 +94,7 @@ class MatchDomainUnitTest {
 
     @Test
     void shouldRejectDuplicateInvoiceLineAndPoLinePairWithinSameMatch() {
-        Match match = new Match(UUID.randomUUID(), MatchSource.MANUAL, null, new BigDecimal("0.8000"), UUID.randomUUID());
+        Match match = new Match(UUID.randomUUID(), MatchSource.MANUAL, null, null, UUID.randomUUID());
         UUID sharedInvoiceLineId = UUID.randomUUID();
         UUID sharedPoLineId = UUID.randomUUID();
         UUID poId = UUID.randomUUID();
@@ -128,6 +140,8 @@ class MatchDomainUnitTest {
         rejectedMatch.markReleased();
 
         assertThat(rejectedMatch.getStatus()).isEqualTo(MatchStatus.REJECTED);
+        assertThat(rejectedMatch.getRejectReason()).isEqualTo("Từ chối đề xuất");
+        assertThat(rejectedMatch.getSummaryReason()).isNull();
         assertThat(rejectedMatch.getAllocationState()).isEqualTo(AllocationState.RELEASED);
 
         // Luồng POSTED bất biến không cho phép chỉnh sửa hay đổi trạng thái
@@ -143,5 +157,74 @@ class MatchDomainUnitTest {
         assertThatThrownBy(postedMatch::markReleased)
                 .isInstanceOfSatisfying(BusinessException.class, ex ->
                         assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION));
+    }
+
+    @Test
+    void shouldKeepConfidenceNullForManualAndRequireItForAuto() {
+        Match manual = new Match(UUID.randomUUID(), MatchSource.MANUAL, null, null, UUID.randomUUID());
+        assertThat(manual.getOverallConfidence()).isNull();
+        assertThat(manual.toProposal().overallConfidence()).isNull();
+
+        // Giá trị truyền vào bị bỏ qua (ManualMatchService của BE-6 đang truyền ONE)
+        Match manualWithScore = new Match(UUID.randomUUID(), MatchSource.MANUAL, null, BigDecimal.ONE, UUID.randomUUID());
+        assertThat(manualWithScore.getOverallConfidence()).isNull();
+        assertThatThrownBy(() -> new Match(UUID.randomUUID(), MatchSource.AUTO, null, null, UUID.randomUUID()))
+                .isInstanceOfSatisfying(BusinessException.class, ex ->
+                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+        assertThatThrownBy(() -> new Match(UUID.randomUUID(), MatchSource.AUTO, null, new BigDecimal("1.0001"), UUID.randomUUID()))
+                .isInstanceOfSatisfying(BusinessException.class, ex ->
+                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+    }
+
+    @Test
+    void shouldKeepMatchAndLineAllocationStateInSyncAndBlockAddingLinesAfterReservation() {
+        Match match = new Match(UUID.randomUUID(), MatchSource.AUTO, null, new BigDecimal("0.9000"), UUID.randomUUID());
+        match.addLine(new MatchLine(
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), null,
+                MatchType.TWO_WAY, BigDecimal.ONE, BigDecimal.TEN, BigDecimal.TEN
+        ));
+        match.markReserved();
+
+        assertThatThrownBy(() -> match.addLine(new MatchLine(
+                UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), null,
+                MatchType.TWO_WAY, BigDecimal.ONE, BigDecimal.TEN, BigDecimal.TEN
+        ))).isInstanceOfSatisfying(BusinessException.class, ex ->
+                assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION));
+
+        match.applyTransition(MatchStatus.CANCELLED, UUID.randomUUID(), "Hủy để ghép lại");
+        match.markReleased();
+        assertThat(match.getAllocationState()).isEqualTo(AllocationState.RELEASED);
+        assertThat(match.getLines()).allMatch(l -> l.getAllocationState() == AllocationState.RELEASED);
+        assertThat(match.getRejectReason()).isEqualTo("Hủy để ghép lại");
+    }
+
+    @Test
+    void shouldRequireReasonForRejectAndCancel() {
+        Match match = new Match(UUID.randomUUID(), MatchSource.AUTO, null, BigDecimal.ONE, UUID.randomUUID());
+        assertThatThrownBy(() -> match.applyTransition(MatchStatus.REJECTED, UUID.randomUUID(), "  "))
+                .isInstanceOfSatisfying(BusinessException.class, ex ->
+                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+        assertThat(match.getStatus()).isEqualTo(MatchStatus.PROPOSED);
+    }
+
+    @Test
+    void shouldAllowSplittingInvoiceLineAcrossGrnLinesButRejectExactDuplicates() {
+        Match match = new Match(UUID.randomUUID(), MatchSource.AUTO, null, new BigDecimal("0.9000"), UUID.randomUUID());
+        UUID invoiceLineId = UUID.randomUUID();
+        UUID poId = UUID.randomUUID();
+        UUID poLineId = UUID.randomUUID();
+        UUID grn1 = UUID.randomUUID();
+        UUID grn2 = UUID.randomUUID();
+
+        match.addLine(new MatchLine(invoiceLineId, poId, poLineId, grn1, MatchType.THREE_WAY,
+                new BigDecimal("50"), BigDecimal.TEN, BigDecimal.TEN));
+        match.addLine(new MatchLine(invoiceLineId, poId, poLineId, grn2, MatchType.THREE_WAY,
+                new BigDecimal("30"), BigDecimal.TEN, BigDecimal.TEN));
+        assertThat(match.getLines()).hasSize(2);
+
+        assertThatThrownBy(() -> match.addLine(new MatchLine(invoiceLineId, poId, poLineId, grn1, MatchType.THREE_WAY,
+                new BigDecimal("1"), BigDecimal.TEN, BigDecimal.TEN)))
+                .isInstanceOfSatisfying(BusinessException.class, ex ->
+                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.DUPLICATE_RESOURCE));
     }
 }

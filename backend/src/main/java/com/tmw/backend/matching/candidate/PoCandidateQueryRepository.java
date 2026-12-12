@@ -77,8 +77,8 @@ public interface PoCandidateQueryRepository extends JpaRepository<PurchaseOrderL
               AND (:poLineHint IS NULL OR pol.id = :poLineHint)
               AND (:supplierId IS NULL OR po.supplierId = :supplierId)
               AND (:itemCode IS NULL OR pol.itemCode = :itemCode)
-              AND (:orderDateFrom IS NULL OR po.orderDate >= :orderDateFrom)
-              AND (:orderDateTo IS NULL OR po.orderDate <= :orderDateTo)
+              AND po.orderDate >= :orderDateFrom
+              AND po.orderDate <= :orderDateTo
             ORDER BY po.orderDate ASC, pol.lineNo ASC
             """)
     List<PoLineProjection> searchOpenCandidates(
