@@ -2,6 +2,8 @@ package com.tmw.backend.masterdata.service;
 
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.masterdata.api.ToleranceEvaluation;
+import com.tmw.backend.masterdata.api.ToleranceEvaluationApi;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -15,7 +17,7 @@ import java.util.UUID;
  * Chỉ nhận số thuần (BigDecimal) để không phụ thuộc module matching.
  */
 @Service
-public class ToleranceEvaluationService {
+public class ToleranceEvaluationService implements ToleranceEvaluationApi {
 
     private final ActivePolicyProvider provider;
 
@@ -29,6 +31,7 @@ public class ToleranceEvaluationService {
      * @param amountVariance   chênh lệch thành tiền (có thể âm, sẽ lấy trị tuyệt đối)
      * @param grnPresent       đã có phiếu nhập kho (GRN) hay chưa
      */
+    @Override
     public ToleranceEvaluation evaluate(
             UUID supplierId,
             String itemCategory,

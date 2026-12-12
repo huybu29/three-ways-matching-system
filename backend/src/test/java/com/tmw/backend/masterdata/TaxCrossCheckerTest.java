@@ -2,8 +2,8 @@ package com.tmw.backend.masterdata;
 
 import com.tmw.backend.masterdata.service.TaxCrossChecker;
 import com.tmw.backend.masterdata.service.TaxCrossChecker.VatLine;
-import com.tmw.backend.masterdata.service.TaxFinding;
-import com.tmw.backend.masterdata.service.TaxFinding.TaxFindingType;
+import com.tmw.backend.masterdata.api.TaxFinding;
+import com.tmw.backend.masterdata.api.TaxFinding.TaxFindingType;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;

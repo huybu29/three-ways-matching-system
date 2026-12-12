@@ -1,4 +1,4 @@
-package com.tmw.backend.masterdata.service;
+package com.tmw.backend.masterdata.api;
 
 import java.util.UUID;
 
@@ -6,10 +6,12 @@ import java.util.UUID;
 public record TaxFinding(
         TaxFindingType type,
         UUID invoiceLineId,
+        UUID poLineId,
         String expected,
         String actual,
         String message
 ) {
+    /** VAT_RATE_MISMATCH ứng với ExceptionType.TAX_RATE_MISMATCH của BE-7. */
     public enum TaxFindingType {
         TAX_CODE_MISMATCH,
         VAT_RATE_MISMATCH
