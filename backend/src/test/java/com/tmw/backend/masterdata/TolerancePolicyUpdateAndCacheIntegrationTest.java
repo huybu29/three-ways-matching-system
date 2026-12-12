@@ -34,7 +34,7 @@ import com.tmw.backend.identity.domain.AppUser;
 import com.tmw.backend.identity.domain.Role;
 import com.tmw.backend.identity.security.JwtTokenProvider;
 import com.tmw.backend.masterdata.config.PolicyCacheConfig;
-import com.tmw.backend.masterdata.service.ToleranceEvaluation;
+import com.tmw.backend.masterdata.api.ToleranceEvaluation;
 import com.tmw.backend.masterdata.service.ToleranceEvaluationService;
 import com.tmw.backend.masterdata.service.TolerancePolicyCatalog;
 
