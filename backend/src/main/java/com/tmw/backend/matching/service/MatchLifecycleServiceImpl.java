@@ -6,6 +6,9 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.tmw.backend.audit.aop.AuditSnapshotMapper;
+import com.tmw.backend.audit.api.AuditContextHolder;
+import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.invoice.api.InvoiceLifecycleApi;
@@ -28,6 +31,7 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
     private final InvoiceRepository invoiceRepository;
     private final MatchStateMachine matchStateMachine;
     private final InvoiceLifecycleApi invoiceLifecycleApi;
+    private final AuditSnapshotMapper auditSnapshotMapper;
 
     @Override
     @Transactional(readOnly = true)
@@ -49,6 +53,7 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
 
     @Override
     @Transactional
+    @Audited(action = "PROPOSE_MATCH", entityType = "MATCH")
     public MatchProposal markProposed(UUID matchId) {
         Match match = loadMatchWithLinesOrThrow(matchId);
         if (match.getStatus() != MatchStatus.PROPOSED) {
@@ -60,6 +65,8 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
                     )
             );
         }
+
+        captureBefore(match);
 
         Invoice invoice = invoiceRepository.findById(match.getInvoiceId())
                 .orElseThrow(() -> new BusinessException(
@@ -76,8 +83,11 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
 
     @Override
     @Transactional
+    @Audited(action = "APPROVE_MATCH", entityType = "MATCH")
     public MatchProposal markApproved(UUID matchId, UUID approverId, String reason) {
         Match match = loadMatchWithLinesOrThrow(matchId);
+        captureBefore(match);
+
         matchStateMachine.approve(match, approverId, reason);
         Match saved = matchProposalRepository.saveAndFlush(match);
 
@@ -87,8 +97,11 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
 
     @Override
     @Transactional
+    @Audited(action = "POST_MATCH", entityType = "MATCH")
     public MatchProposal markPosted(UUID matchId, UUID posterId) {
         Match match = loadMatchWithLinesOrThrow(matchId);
+        captureBefore(match);
+
         matchStateMachine.post(match, posterId);
         Match saved = matchProposalRepository.saveAndFlush(match);
 
@@ -98,8 +111,11 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
 
     @Override
     @Transactional
+    @Audited(action = "REJECT_MATCH", entityType = "MATCH")
     public MatchProposal markRejected(UUID matchId, UUID actorId, String reason) {
         Match match = loadMatchWithLinesOrThrow(matchId);
+        captureBefore(match);
+
         matchStateMachine.reject(match, actorId, reason);
         Match saved = matchProposalRepository.saveAndFlush(match);
 
@@ -109,13 +125,22 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
 
     @Override
     @Transactional
+    @Audited(action = "CANCEL_MATCH", entityType = "MATCH")
     public MatchProposal markCancelled(UUID matchId, UUID actorId, String reason) {
         Match match = loadMatchWithLinesOrThrow(matchId);
+        captureBefore(match);
+
         matchStateMachine.cancel(match, actorId, reason);
         Match saved = matchProposalRepository.saveAndFlush(match);
 
         invoiceLifecycleApi.resetToReceived(saved.getInvoiceId());
         return saved.toProposal();
+    }
+
+    private void captureBefore(Match match) {
+        AuditContextHolder.setManualBeforeSnapshot(
+                auditSnapshotMapper.toSnapshotMap(match.toProposal())
+        );
     }
 
     private Match loadMatchWithLinesOrThrow(UUID matchId) {
