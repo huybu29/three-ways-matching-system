@@ -33,4 +33,9 @@ public class AllocationCapacityExceededException extends BusinessException {
         this.requestedQty = requestedQty;
         this.requestedAmount = requestedAmount;
     }
+
+    @Override
+    public Object getCapacity() {
+        return currentCapacity;
+    }
 }
