@@ -1,6 +1,6 @@
 package com.tmw.backend.allocation.listener;
 
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
+import com.tmw.backend.allocation.api.PoLineCapacity;
 import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.purchaseorder.api.PurchaseOrderLineCreated;
 import lombok.RequiredArgsConstructor;

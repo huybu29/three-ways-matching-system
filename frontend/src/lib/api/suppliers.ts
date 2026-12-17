@@ -1,5 +1,5 @@
 import { apiClient, setResourceEtag } from './axiosClient';
-import { CursorResponse } from './types';
+import { CursorResponse, normalizeCursorResponse, unwrapEntity } from './types';
 
 export interface SupplierDto {
   id: string;
@@ -23,29 +23,28 @@ export async function listSuppliers(params?: {
   limit?: number;
   cursor?: string;
 }): Promise<CursorResponse<SupplierDto>> {
-  const { data } = await apiClient.get<CursorResponse<SupplierDto>>('/api/suppliers', {
-    params,
-  });
-  return data;
+  const { data } = await apiClient.get('/api/suppliers', { params });
+  return normalizeCursorResponse<SupplierDto>(data);
 }
 
 export async function getSupplier(id: string): Promise<SupplierDto> {
-  const response = await apiClient.get<SupplierDto>(`/api/suppliers/${id}`);
+  const response = await apiClient.get(`/api/suppliers/${id}`);
+  const entity = unwrapEntity<SupplierDto>(response.data);
   const etag = response.headers['etag'];
   if (etag) {
     setResourceEtag(`/api/suppliers/${id}`, etag);
-  } else if (typeof response.data.version === 'number') {
-    setResourceEtag(`/api/suppliers/${id}`, `"${response.data.version}"`);
+  } else if (typeof entity.version === 'number') {
+    setResourceEtag(`/api/suppliers/${id}`, `"${entity.version}"`);
   }
-  return response.data;
+  return entity;
 }
 
 export async function createSupplier(payload: SupplierPayload): Promise<SupplierDto> {
-  const { data } = await apiClient.post<SupplierDto>('/api/suppliers', payload);
-  return data;
+  const { data } = await apiClient.post('/api/suppliers', payload);
+  return unwrapEntity<SupplierDto>(data);
 }
 
 export async function updateSupplier(id: string, payload: SupplierPayload): Promise<SupplierDto> {
-  const { data } = await apiClient.put<SupplierDto>(`/api/suppliers/${id}`, payload);
-  return data;
+  const { data } = await apiClient.put(`/api/suppliers/${id}`, payload);
+  return unwrapEntity<SupplierDto>(data);
 }

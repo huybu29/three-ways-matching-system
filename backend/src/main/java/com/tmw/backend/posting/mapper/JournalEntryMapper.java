@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.invoice.api.InvoiceStatus;
-import com.tmw.backend.invoice.entity.Invoice;
+import com.tmw.backend.invoice.api.InvoiceInfo;
 import com.tmw.backend.matching.api.MatchProposal;
 import com.tmw.backend.matching.api.MatchStatus;
 import com.tmw.backend.posting.entity.JournalEntry;
@@ -59,7 +59,7 @@ public class JournalEntryMapper {
     public JournalEntry toNewEntity(
             String entryNumber,
             MatchProposal match,
-            Invoice invoice,
+            InvoiceInfo invoice,
             LocalDate postingDate,
             BigDecimal postedAmount,
             BigDecimal vatAmount,
@@ -70,16 +70,16 @@ public class JournalEntryMapper {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "MatchProposal và Invoice không được null");
         }
         LocalDate effectiveDate = postingDate != null ? postingDate : LocalDate.now();
-        BigDecimal effectiveTotal = postedAmount != null ? postedAmount : invoice.getTotal();
-        BigDecimal effectiveVat = vatAmount != null ? vatAmount : invoice.getVatAmount();
+        BigDecimal effectiveTotal = postedAmount != null ? postedAmount : invoice.total();
+        BigDecimal effectiveVat = vatAmount != null ? vatAmount : invoice.vatAmount();
 
         return new JournalEntry(
                 entryNumber,
                 match.id(),
-                invoice.getId(),
-                invoice.getSupplierId(),
+                invoice.id(),
+                invoice.supplierId(),
                 effectiveDate,
-                invoice.getCurrency(),
+                invoice.currency(),
                 effectiveTotal,
                 effectiveVat,
                 posterId,

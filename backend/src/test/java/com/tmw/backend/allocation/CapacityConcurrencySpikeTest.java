@@ -24,7 +24,7 @@ import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.masterdata.entity.Supplier;
 import com.tmw.backend.masterdata.repository.SupplierRepository;
 import com.tmw.backend.purchaseorder.CurrencyCode;
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
+import com.tmw.backend.allocation.api.PoLineCapacity;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.service.PurchaseOrderService;

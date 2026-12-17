@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -21,8 +22,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.tmw.backend.audit.aop.AuditSnapshotMapper;
 import com.tmw.backend.audit.api.AuditContextHolder;
+import com.tmw.backend.audit.api.AuditSnapshotProvider;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
@@ -30,6 +31,8 @@ import com.tmw.backend.common.etag.IfMatchContext;
 import com.tmw.backend.common.pagination.CursorCodec;
 import com.tmw.backend.common.pagination.CursorResponse;
 import com.tmw.backend.identity.api.AuthenticatedUser;
+import com.tmw.backend.invoice.api.InvoiceApi;
+import com.tmw.backend.invoice.api.InvoiceInfo;
 import com.tmw.backend.invoice.api.InvoiceStatus;
 import com.tmw.backend.invoice.dto.CreateInvoiceRequest;
 import com.tmw.backend.invoice.dto.InvoiceLineRequest;
@@ -38,43 +41,43 @@ import com.tmw.backend.invoice.dto.VoidInvoiceRequest;
 import com.tmw.backend.invoice.entity.Invoice;
 import com.tmw.backend.invoice.entity.InvoiceLine;
 import com.tmw.backend.invoice.repository.InvoiceRepository;
-import com.tmw.backend.masterdata.entity.Supplier;
-import com.tmw.backend.masterdata.repository.SupplierRepository;
+import com.tmw.backend.masterdata.api.SupplierApi;
+import com.tmw.backend.masterdata.api.SupplierInfo;
 import com.tmw.backend.matchexception.api.CreateMatchExceptionCommand;
 import com.tmw.backend.matchexception.api.ExceptionDetailsStandard;
 import com.tmw.backend.matchexception.api.ExceptionFactoryService;
 import com.tmw.backend.matchexception.api.ExceptionType;
-import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
-import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
-import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderApi;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderInfo;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderLineInfo;
 
 @Service
-public class InvoiceService {
+public class InvoiceService implements InvoiceApi {
 
     private static final Sort ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
 
     private final InvoiceRepository invoiceRepository;
-    private final SupplierRepository supplierRepository;
-    private final PurchaseOrderRepository purchaseOrderRepository;
+    private final SupplierApi supplierApi;
+    private final PurchaseOrderApi purchaseOrderApi;
     private final InvoiceStateMachine stateMachine;
     private final RejectedInvoiceAuditRecorder rejectedAuditRecorder;
     private final ExceptionFactoryService exceptionFactoryService;
-    private final AuditSnapshotMapper snapshotMapper;
+    private final AuditSnapshotProvider snapshotMapper;
     private final BigDecimal roundingTolerance;
 
     public InvoiceService(
             InvoiceRepository invoiceRepository,
-            SupplierRepository supplierRepository,
-            PurchaseOrderRepository purchaseOrderRepository,
+            SupplierApi supplierApi,
+            PurchaseOrderApi purchaseOrderApi,
             InvoiceStateMachine stateMachine,
             RejectedInvoiceAuditRecorder rejectedAuditRecorder,
             ExceptionFactoryService exceptionFactoryService,
-            AuditSnapshotMapper snapshotMapper,
+            AuditSnapshotProvider snapshotMapper,
             @Value("${app.invoice.rounding-tolerance:1.0000}") BigDecimal roundingTolerance
     ) {
         this.invoiceRepository = invoiceRepository;
-        this.supplierRepository = supplierRepository;
-        this.purchaseOrderRepository = purchaseOrderRepository;
+        this.supplierApi = supplierApi;
+        this.purchaseOrderApi = purchaseOrderApi;
         this.stateMachine = stateMachine;
         this.rejectedAuditRecorder = rejectedAuditRecorder;
         this.exceptionFactoryService = exceptionFactoryService;
@@ -84,10 +87,27 @@ public class InvoiceService {
                 : new BigDecimal("1.0000");
     }
 
+    @Override
+@Transactional(readOnly = true)
+public Optional<InvoiceInfo> findById(UUID invoiceId) {
+    return invoiceRepository.findById(invoiceId)
+            .map(inv -> new InvoiceInfo(
+                    inv.getId(),
+                    inv.getSupplierId(),
+                    inv.getInvoiceSeries(),
+                    inv.getInvoiceNumber(),
+                    inv.getStatus(),
+                    inv.getCreatedBy(),
+                    inv.getCurrency(),
+                    inv.getVatAmount(),
+                    inv.getTotal()
+            ));
+}
+
     @Transactional
     @Audited(action = "CREATE", entityType = "INVOICE")
     public InvoiceResponse create(CreateInvoiceRequest request) {
-        Supplier supplier = supplierRepository.findById(request.supplierId())
+        SupplierInfo supplier = supplierApi.findById(request.supplierId())
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND,
                         "Không tìm thấy nhà cung cấp: " + request.supplierId()
@@ -97,25 +117,25 @@ public class InvoiceService {
         String normalizedNumber = request.invoiceNumber().trim();
 
         List<Invoice> duplicates = invoiceRepository.findActiveDuplicatesByTaxCodeAndSeriesAndNumber(
-                supplier.getTaxCode(),
+                supplier.taxCode(),
                 normalizedSeries,
                 normalizedNumber
         );
         if (!duplicates.isEmpty()) {
             Invoice existing = duplicates.get(0);
-            rejectedAuditRecorder.recordDuplicateRejected(existing.getId(), supplier.getTaxCode(), request);
+            rejectedAuditRecorder.recordDuplicateRejected(existing.getId(), supplier.taxCode(), request);
             throw new BusinessException(
                     ErrorCode.DUPLICATE_INVOICE,
                     String.format(
                             "Hóa đơn trùng lặp: MST=%s, ký hiệu=%s, số=%s đã tồn tại trong hệ thống (id=%s)",
-                            supplier.getTaxCode(), normalizedSeries, normalizedNumber, existing.getId()
+                            supplier.taxCode(), normalizedSeries, normalizedNumber, existing.getId()
                     )
             );
         }
 
-        PurchaseOrder referencedPo = null;
+        PurchaseOrderInfo referencedPo = null;
         if (request.purchaseOrderId() != null) {
-            referencedPo = purchaseOrderRepository.findById(request.purchaseOrderId())
+            referencedPo = purchaseOrderApi.findById(request.purchaseOrderId())
                     .orElseThrow(() -> new BusinessException(
                             ErrorCode.RESOURCE_NOT_FOUND,
                             "Không tìm thấy đơn đặt hàng: " + request.purchaseOrderId()
@@ -127,10 +147,10 @@ public class InvoiceService {
                 .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
 
-        Map<UUID, PurchaseOrderLine> poLinesById = linkedPoLineIds.isEmpty()
+        Map<UUID, PurchaseOrderLineInfo> poLinesById = linkedPoLineIds.isEmpty()
                 ? Map.of()
-                : purchaseOrderRepository.findLinesWithPoByIds(linkedPoLineIds).stream()
-                .collect(Collectors.toMap(PurchaseOrderLine::getId, Function.identity()));
+                : purchaseOrderApi.findLinesByIds(linkedPoLineIds).stream()
+                .collect(Collectors.toMap(PurchaseOrderLineInfo::id, Function.identity()));
 
         Invoice invoice = new Invoice(
                 request.supplierId(),
@@ -144,7 +164,7 @@ public class InvoiceService {
 
         for (InvoiceLineRequest lineReq : request.lines()) {
             if (lineReq.poLineId() != null) {
-                PurchaseOrderLine poLine = poLinesById.get(lineReq.poLineId());
+                PurchaseOrderLineInfo poLine = poLinesById.get(lineReq.poLineId());
                 if (poLine == null) {
                     throw new BusinessException(
                             ErrorCode.RESOURCE_NOT_FOUND,
@@ -152,7 +172,7 @@ public class InvoiceService {
                     );
                 }
                 if (request.purchaseOrderId() != null
-                        && !request.purchaseOrderId().equals(poLine.getPurchaseOrder().getId())) {
+                        && !request.purchaseOrderId().equals(poLine.purchaseOrderId())) {
                     throw new BusinessException(
                             ErrorCode.VALIDATION_ERROR,
                             "Dòng PO (" + lineReq.poLineId() + ") không thuộc đơn đặt hàng " + request.purchaseOrderId()
@@ -292,7 +312,7 @@ public class InvoiceService {
 
     private void recordHeaderLevelExceptions(
             Invoice saved,
-            PurchaseOrder referencedPo,
+            PurchaseOrderInfo referencedPo,
             Set<UUID> linkedPoLineIds
     ) {
         List<CreateMatchExceptionCommand> commands = new ArrayList<>();
@@ -316,7 +336,7 @@ public class InvoiceService {
         }
 
         if (referencedPo != null
-                && !referencedPo.getCurrency().name().equals(saved.getCurrency().name())) {
+                && !referencedPo.currencyCode().equals(saved.getCurrency().name())) {
             commands.add(new CreateMatchExceptionCommand(
                     saved.getId(),
                     null,
@@ -326,12 +346,12 @@ public class InvoiceService {
                     String.format(
                             "Loại tiền tệ hóa đơn (%s) không khớp với đơn đặt hàng %s (%s)",
                             saved.getCurrency().name(),
-                            referencedPo.getPoNumber(),
-                            referencedPo.getCurrency().name()
+                            referencedPo.poNumber(),
+                            referencedPo.currencyCode()
                     ),
                     ExceptionDetailsStandard.taxMismatchDetails(
                             "currency",
-                            referencedPo.getCurrency().name(),
+                            referencedPo.currencyCode(),
                             saved.getCurrency().name()
                     )
             ));

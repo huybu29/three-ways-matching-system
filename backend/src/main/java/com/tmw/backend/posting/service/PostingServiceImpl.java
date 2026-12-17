@@ -4,7 +4,8 @@ import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
-import com.tmw.backend.invoice.repository.InvoiceRepository;
+import com.tmw.backend.invoice.api.InvoiceApi;
+import com.tmw.backend.invoice.api.InvoiceInfo;
 import com.tmw.backend.matching.api.MatchLifecycleApi;
 import com.tmw.backend.matching.api.MatchProposal;
 import com.tmw.backend.posting.api.PostMatchCommand;
@@ -24,7 +25,7 @@ import java.util.UUID;
 public class PostingServiceImpl implements PostingService {
 
     private final MatchLifecycleApi matchLifecycleApi;
-    private final InvoiceRepository invoiceRepository;
+    private final InvoiceApi invoiceApi;
     private final CapacityAllocationService capacityAllocationService;
     private final JournalEntryRepository journalEntryRepository;
     private final JournalEntryMapper journalEntryMapper;

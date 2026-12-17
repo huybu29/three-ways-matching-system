@@ -14,12 +14,14 @@ import { useAuth } from '@/lib/auth/AuthContext';
 
 export default function SuppliersPage() {
   const { hasAnyRole } = useAuth();
-  const canWrite = hasAnyRole(['ADMIN', 'BUYER']);
+  // Đổi thành ['ADMIN'] nếu SupplierController chỉ cho phép ADMIN ghi dữ liệu
+  const canWrite = hasAnyRole(['ADMIN', 'MATCHER']);
 
   const [items, setItems] = useState<SupplierDto[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(false);
-  const [taxFilter, setTaxFilter] = useState('');
+  const [taxInput, setTaxInput] = useState('');
+  const [appliedTaxFilter, setAppliedTaxFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState<ProblemDetailError | null>(null);
 
@@ -38,7 +40,7 @@ export default function SuppliersPage() {
       setPageError(null);
       try {
         const res = await listSuppliers({
-          tax_code: taxFilter.trim() || undefined,
+          tax_code: appliedTaxFilter.trim() || undefined,
           limit: 20,
           cursor,
         });
@@ -48,12 +50,19 @@ export default function SuppliersPage() {
       } catch (err) {
         if (isProblemDetailError(err)) {
           setPageError(err);
+        } else {
+          setPageError({
+            status: 0,
+            code: 'NETWORK_ERROR',
+            title: 'Lỗi kết nối',
+            detail: 'Không thể kết nối tới máy chủ API.',
+          });
         }
       } finally {
         setLoading(false);
       }
     },
-    [taxFilter]
+    [appliedTaxFilter]
   );
 
   useEffect(() => {
@@ -113,6 +122,13 @@ export default function SuppliersPage() {
     } catch (err) {
       if (isProblemDetailError(err)) {
         setFormError(err);
+      } else {
+        setFormError({
+          status: 0,
+          code: 'NETWORK_ERROR',
+          title: 'Lỗi kết nối',
+          detail: 'Không gửi được yêu cầu lên máy chủ.',
+        });
       }
     } finally {
       setSaving(false);
@@ -144,7 +160,7 @@ export default function SuppliersPage() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          fetchSuppliers();
+          setAppliedTaxFilter(taxInput);
         }}
         className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4"
       >
@@ -152,8 +168,8 @@ export default function SuppliersPage() {
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
           <input
             type="text"
-            value={taxFilter}
-            onChange={(e) => setTaxFilter(e.target.value)}
+            value={taxInput}
+            onChange={(e) => setTaxInput(e.target.value)}
             placeholder="Lọc theo mã số thuế (VD: 0301234567)..."
             className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2 pl-9 pr-3 text-sm text-white outline-none focus:border-indigo-500"
           />
@@ -164,6 +180,18 @@ export default function SuppliersPage() {
         >
           Tìm kiếm
         </button>
+        {appliedTaxFilter && (
+          <button
+            type="button"
+            onClick={() => {
+              setTaxInput('');
+              setAppliedTaxFilter('');
+            }}
+            className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-400 hover:text-white"
+          >
+            Xóa lọc
+          </button>
+        )}
       </form>
 
       {pageError && (
@@ -353,4 +381,4 @@ export default function SuppliersPage() {
       )}
     </div>
   );
-}
+} 

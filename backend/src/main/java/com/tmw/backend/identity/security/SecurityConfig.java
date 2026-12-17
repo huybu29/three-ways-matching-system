@@ -64,8 +64,9 @@ public class SecurityConfig {
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                .requestMatchers(HttpMethod.POST, "/auth/login", "/v1/auth/login").permitAll()
+                .requestMatchers(HttpMethod.POST, "/auth/login", "/v1/auth/login","/api/auth/login", "/api/v1/auth/login").permitAll()
                 .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
+                .requestMatchers(HttpMethod.GET, "/actuator/metrics", "/actuator/metrics/**").hasAnyRole("ADMIN", "AUDITOR")
                 .anyRequest().authenticated()
             )
             .exceptionHandling(ex -> ex

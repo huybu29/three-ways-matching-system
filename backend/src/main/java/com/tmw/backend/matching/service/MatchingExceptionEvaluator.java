@@ -9,9 +9,9 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.tmw.backend.invoice.entity.Invoice;
-import com.tmw.backend.invoice.entity.InvoiceLine;
-import com.tmw.backend.masterdata.entity.TolerancePolicy;
+import com.tmw.backend.invoice.api.InvoiceInfo;
+import com.tmw.backend.invoice.api.InvoiceLineInfo;
+import com.tmw.backend.masterdata.api.TolerancePolicyInfo;
 import com.tmw.backend.matchexception.api.CreateMatchExceptionCommand;
 import com.tmw.backend.matchexception.api.ExceptionDetailsStandard;
 import com.tmw.backend.matchexception.api.ExceptionFactoryService;
@@ -34,13 +34,13 @@ public class MatchingExceptionEvaluator {
 
     @Transactional
     public List<MatchExceptionDto> evaluateLineCandidates(
-            Invoice invoice,
-            InvoiceLine invoiceLine,
+            InvoiceInfo invoice,
+            InvoiceLineInfo invoiceLine,
             UUID matchId,
             List<PoLineCandidateResult> candidates,
-            TolerancePolicy policy
+            TolerancePolicyInfo policy
     ) {
-        BigDecimal requiredQty = invoiceLine.getUnmatchedQty();
+        BigDecimal requiredQty = invoiceLine.unmatchedQty();
         if (requiredQty.signum() <= 0) {
             return List.of();
         }
@@ -48,20 +48,20 @@ public class MatchingExceptionEvaluator {
         if (candidates == null || candidates.isEmpty()) {
             MatchExceptionDto missingPo = exceptionFactoryService.createOrGetOpen(
                     new CreateMatchExceptionCommand(
-                            invoice.getId(),
-                            invoiceLine.getId(),
+                            invoice.id(),
+                            invoiceLine.id(),
                             null,
                             matchId,
                             ExceptionType.MISSING_PO,
                             String.format(
                                     "Không tìm thấy đơn đặt hàng (PO) phù hợp cho dòng %d (mã hàng: %s)",
-                                    invoiceLine.getLineNo(),
-                                    invoiceLine.getItemCode()
+                                    invoiceLine.lineNo(),
+                                    invoiceLine.itemCode()
                             ),
                             ExceptionDetailsStandard.missingPoDetails(
-                                    invoice.getSupplierId(),
-                                    invoice.getInvoiceSeries() + "-" + invoice.getInvoiceNumber(),
-                                    invoiceLine.getItemCode(),
+                                    invoice.supplierId(),
+                                    invoice.invoiceSeries() + "-" + invoice.invoiceNumber(),
+                                    invoiceLine.itemCode(),
                                     requiredQty
                             )
                     )
@@ -76,11 +76,11 @@ public class MatchingExceptionEvaluator {
 
         List<MatchExceptionDto> lineExceptions = new ArrayList<>();
 
-        if (policy.isRequireGrn() && totalAvailableGrn.compareTo(requiredQty) < 0) {
+        if (policy.requireGrn() && totalAvailableGrn.compareTo(requiredQty) < 0) {
             MatchExceptionDto missingGrn = exceptionFactoryService.createOrGetOpen(
                     new CreateMatchExceptionCommand(
-                            invoice.getId(),
-                            invoiceLine.getId(),
+                            invoice.id(),
+                            invoiceLine.id(),
                             topCandidate.poLineId(),
                             matchId,
                             ExceptionType.MISSING_GRN,
@@ -102,21 +102,21 @@ public class MatchingExceptionEvaluator {
             lineExceptions.add(missingGrn);
         }
 
-        BigDecimal referenceQty = policy.isRequireGrn()
+        BigDecimal referenceQty = policy.requireGrn()
                 ? topCandidate.remainingCapacityQty().min(totalAvailableGrn)
                 : topCandidate.remainingCapacityQty();
 
         if (referenceQty.signum() > 0) {
             List<MatchExceptionDto> toleranceExceptions = toleranceExceptionEvaluator.evaluateAndRecord(
                     new LinePolicyCheckInput(
-                            invoice.getId(),
-                            invoiceLine.getId(),
+                            invoice.id(),
+                            invoiceLine.id(),
                             topCandidate.poId(),
                             topCandidate.poLineId(),
                             matchId,
                             requiredQty,
                             referenceQty,
-                            invoiceLine.getUnitPrice(),
+                            invoiceLine.unitPrice(),
                             topCandidate.unitPrice(),
                             topCandidate.totalReceivedGrnQty(),
                             totalAvailableGrn,
