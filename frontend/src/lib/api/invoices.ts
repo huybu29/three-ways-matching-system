@@ -1,5 +1,5 @@
 import { apiClient, setResourceEtag } from './axiosClient';
-import { CursorResponse } from './types';
+import { CursorResponse, normalizeCursorResponse, unwrapEntity } from './types';
 
 export type InvoiceStatus =
   | 'RECEIVED'
@@ -73,7 +73,7 @@ export async function listInvoices(params?: {
   const { data } = await apiClient.get<CursorResponse<InvoiceDto>>('/api/invoices', {
     params,
   });
-  return data;
+  return normalizeCursorResponse<InvoiceDto>(data);
 }
 
 export async function getInvoice(id: string): Promise<InvoiceDto> {
@@ -89,10 +89,10 @@ export async function getInvoice(id: string): Promise<InvoiceDto> {
 
 export async function createInvoice(payload: CreateInvoicePayload): Promise<InvoiceDto> {
   const { data } = await apiClient.post<InvoiceDto>('/api/invoices', payload);
-  return data;
+  return unwrapEntity<InvoiceDto>(data);
 }
 
 export async function voidInvoice(id: string, reason: string): Promise<InvoiceDto> {
   const { data } = await apiClient.post<InvoiceDto>(`/api/invoices/${id}/void`, { reason });
-  return data;
+  return unwrapEntity<InvoiceDto>(data);
 }

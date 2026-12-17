@@ -1,15 +1,36 @@
 package com.tmw.backend.matchexception;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+
 import com.tmw.backend.common.enums.CurrencyCode;
 import com.tmw.backend.goodsreceipt.dto.CreateGoodsReceiptRequest;
 import com.tmw.backend.goodsreceipt.dto.GoodsReceiptLineRequest;
 import com.tmw.backend.goodsreceipt.service.GoodsReceiptService;
+import com.tmw.backend.invoice.api.InvoiceInfo;
+import com.tmw.backend.invoice.api.InvoiceLineInfo;
 import com.tmw.backend.invoice.dto.CreateInvoiceRequest;
 import com.tmw.backend.invoice.dto.InvoiceLineRequest;
 import com.tmw.backend.invoice.dto.InvoiceResponse;
 import com.tmw.backend.invoice.entity.Invoice;
+import com.tmw.backend.invoice.entity.InvoiceLine;
 import com.tmw.backend.invoice.repository.InvoiceRepository;
 import com.tmw.backend.invoice.service.InvoiceService;
+import com.tmw.backend.masterdata.api.TolerancePolicyInfo;
 import com.tmw.backend.masterdata.entity.Supplier;
 import com.tmw.backend.masterdata.entity.TolerancePolicy;
 import com.tmw.backend.masterdata.repository.SupplierRepository;
@@ -26,28 +47,42 @@ import com.tmw.backend.matching.service.MatchingExceptionEvaluator;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.DynamicPropertyRegistry;
-import org.springframework.test.context.DynamicPropertySource;
-import org.testcontainers.containers.PostgreSQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-
-import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.util.List;
-import java.util.UUID;
-
-import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest
 @Testcontainers
 @ActiveProfiles("test")
 class CrossModuleExceptionIntegrationTest {
+
+    private static TolerancePolicyInfo toInfo(TolerancePolicy policy) {
+        return new TolerancePolicyInfo(
+                policy.getId(),
+                policy.isRequireGrn(),
+                policy.getQtyTolerancePct(),
+                policy.getPriceTolerancePct(),
+                policy.getAmountToleranceAbs()
+        );
+    }
+
+    private static InvoiceInfo toInfo(Invoice inv) {
+    return new InvoiceInfo(
+            inv.getId(),
+            inv.getSupplierId(),
+            inv.getInvoiceSeries(),
+            inv.getInvoiceNumber(),
+            inv.getStatus(),
+            inv.getCreatedBy()
+    );
+}
+
+    private static InvoiceLineInfo toLineInfo(InvoiceLine line) {
+        return new InvoiceLineInfo(
+                line.getId(),
+                line.getLineNo(),
+                line.getItemCode(),
+                line.getUnitPrice(),
+                line.getUnmatchedQty()
+        );
+    }
 
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
@@ -108,6 +143,7 @@ class CrossModuleExceptionIntegrationTest {
                 true,
                 false
         ));
+        TolerancePolicyInfo policyInfo = toInfo(policy);
 
         // 1. BE-4: Tạo hóa đơn không gắn PO -> tự động sinh MISSING_PO ở cấp header
         InvoiceResponse invRes = invoiceService.create(new CreateInvoiceRequest(
@@ -156,6 +192,9 @@ class CrossModuleExceptionIntegrationTest {
 
         // 3. BE-5 + BE-2: Chạy tìm ứng viên & đánh giá ngoại lệ lần 1 -> phát sinh MISSING_GRN
         Invoice loadedInvoice = invoiceRepository.findWithLinesById(invRes.id()).orElseThrow();
+        InvoiceInfo invoiceInfo = toInfo(loadedInvoice);
+        InvoiceLineInfo invoiceLineInfo = toLineInfo(loadedInvoice.getLines().get(0));
+
         List<PoLineCandidateResult> candidatesRun1 = candidateFinder.findCandidates(new CandidateSearchCriteria(
                 null, null, null,
                 supplier.getId(),
@@ -170,22 +209,22 @@ class CrossModuleExceptionIntegrationTest {
         ));
 
         List<MatchExceptionDto> run1Exceptions = matchingExceptionEvaluator.evaluateLineCandidates(
-                loadedInvoice,
-                loadedInvoice.getLines().get(0),
+                invoiceInfo,
+                invoiceLineInfo,
                 UUID.randomUUID(),
                 candidatesRun1,
-                policy
+                policyInfo
         );
         assertThat(run1Exceptions).extracting(MatchExceptionDto::exceptionType)
                 .containsExactly(ExceptionType.MISSING_GRN);
 
         // Chạy lặp lại lần 2 -> không tạo thêm bản ghi MISSING_GRN trùng lặp
         matchingExceptionEvaluator.evaluateLineCandidates(
-                loadedInvoice,
-                loadedInvoice.getLines().get(0),
+                invoiceInfo,
+                invoiceLineInfo,
                 UUID.randomUUID(),
                 candidatesRun1,
-                policy
+                policyInfo
         );
         long openMissingGrnCount = matchExceptionRepository
                 .findAllByInvoiceIdAndStatus(invRes.id(), ExceptionStatus.OPEN).stream()
@@ -216,11 +255,11 @@ class CrossModuleExceptionIntegrationTest {
         ));
 
         List<MatchExceptionDto> run2Exceptions = matchingExceptionEvaluator.evaluateLineCandidates(
-                loadedInvoice,
-                loadedInvoice.getLines().get(0),
+                invoiceInfo,
+                invoiceLineInfo,
                 UUID.randomUUID(),
                 candidatesRun2,
-                policy
+                policyInfo
         );
         assertThat(run2Exceptions).extracting(MatchExceptionDto::exceptionType)
                 .containsExactlyInAnyOrder(ExceptionType.PRICE_VARIANCE, ExceptionType.AMOUNT_VARIANCE);

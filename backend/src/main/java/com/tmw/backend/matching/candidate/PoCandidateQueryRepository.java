@@ -6,33 +6,13 @@ import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
-import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import com.tmw.backend.purchaseorder.PoStatus;
-import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
+import com.tmw.backend.matching.entity.MatchLine;
 
-public interface PoCandidateQueryRepository extends JpaRepository<PurchaseOrderLine, UUID> {
-
-    record PoLineProjection(
-            UUID poId,
-            String poNumber,
-            LocalDate orderDate,
-            PoStatus poStatus,
-            UUID supplierId,
-            UUID poLineId,
-            Integer lineNo,
-            String itemCode,
-            String description,
-            BigDecimal orderedQty,
-            BigDecimal unitPrice,
-            BigDecimal remainingCapacityQty,
-            BigDecimal remainingCapacityAmount,
-            BigDecimal totalReceivedGrnQty
-    ) {
-    }
+public interface PoCandidateQueryRepository extends JpaRepository<MatchLine, UUID> {
 
     record GrnLineProjection(
             UUID grnId,
@@ -49,48 +29,6 @@ public interface PoCandidateQueryRepository extends JpaRepository<PurchaseOrderL
             BigDecimal consumedQty
     ) {
     }
-
-    @Query("""
-            SELECT new com.tmw.backend.matching.candidate.PoCandidateQueryRepository$PoLineProjection(
-                po.id,
-                po.poNumber,
-                po.orderDate,
-                po.status,
-                po.supplierId,
-                pol.id,
-                pol.lineNo,
-                pol.itemCode,
-                pol.description,
-                cap.orderedQty,
-                pol.unitPrice,
-                (cap.orderedQty - cap.allocatedQty - cap.reservedQty),
-                (cap.orderedAmount - cap.allocatedAmount - cap.reservedAmount),
-                cap.receivedQty
-            )
-            FROM PurchaseOrderLine pol
-            JOIN pol.purchaseOrder po
-            JOIN PoLineCapacity cap ON cap.poLineId = pol.id
-            WHERE po.status <> com.tmw.backend.purchaseorder.PoStatus.CLOSED
-              AND (cap.orderedQty - cap.allocatedQty - cap.reservedQty) > 0
-              AND (:poIdRef IS NULL OR po.id = :poIdRef)
-              AND (:poNumberRef IS NULL OR UPPER(po.poNumber) = :poNumberRef)
-              AND (:poLineHint IS NULL OR pol.id = :poLineHint)
-              AND (:supplierId IS NULL OR po.supplierId = :supplierId)
-              AND (:itemCode IS NULL OR pol.itemCode = :itemCode)
-              AND (:orderDateFrom IS NULL OR po.orderDate >= :orderDateFrom)
-              AND (:orderDateTo IS NULL OR po.orderDate <= :orderDateTo)
-            ORDER BY po.orderDate ASC, pol.lineNo ASC
-            """)
-    List<PoLineProjection> searchOpenCandidates(
-            @Param("poIdRef") UUID poIdRef,
-            @Param("poNumberRef") String poNumberRef,
-            @Param("poLineHint") UUID poLineHint,
-            @Param("supplierId") UUID supplierId,
-            @Param("itemCode") String itemCode,
-            @Param("orderDateFrom") LocalDate orderDateFrom,
-            @Param("orderDateTo") LocalDate orderDateTo,
-            Pageable pageable
-    );
 
     @Query("""
             SELECT new com.tmw.backend.matching.candidate.PoCandidateQueryRepository$GrnLineProjection(

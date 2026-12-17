@@ -203,8 +203,8 @@ class AuditAopAndExceptionIntegrationTest {
                 .findByEntityTypeAndEntityIdOrderByOccurredAtDesc("POLICY", updatedPol.id())
                 .get(0);
         assertThat(voidPolLog.getAction()).isEqualTo("VOID");
-        assertThat(voidPolLog.getBeforeData()).containsEntry("active", true);
-        assertThat(voidPolLog.getAfterData()).containsEntry("active", false);
+        assertThat(voidPolLog.getBeforeData()).containsEntry("is_active", true);
+        assertThat(voidPolLog.getAfterData()).containsEntry("is_active", false);
 
         // 3. PURCHASE_ORDER (CREATE & VOID/CLOSE) & GOODS_RECEIPT (CREATE)
         PurchaseOrderResponse po = purchaseOrderService.create(new CreatePurchaseOrderRequest(

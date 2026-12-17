@@ -19,7 +19,7 @@ class ModuleBoundaryTest {
 
     private static final Logger log = LoggerFactory.getLogger(ModuleBoundaryTest.class);
     private static final String BASE_PACKAGE = "com.tmw.backend";
-    private static final boolean ENFORCE_STRICT_BOUNDARIES = false;
+    private static final boolean ENFORCE_STRICT_BOUNDARIES = true;
 
     private static final List<String> BUSINESS_MODULES = List.of(
             "identity",

@@ -3,6 +3,7 @@ package com.tmw.backend.masterdata.service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.cache.annotation.CacheEvict;
@@ -11,14 +12,16 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.tmw.backend.audit.aop.AuditSnapshotMapper;
 import com.tmw.backend.audit.api.AuditContextHolder;
+import com.tmw.backend.audit.api.AuditSnapshotProvider;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.common.etag.IfMatchContext;
 import com.tmw.backend.common.pagination.CursorCodec;
 import com.tmw.backend.common.pagination.CursorResponse;
+import com.tmw.backend.masterdata.api.TolerancePolicyApi;
+import com.tmw.backend.masterdata.api.TolerancePolicyInfo;
 import com.tmw.backend.masterdata.config.PolicyCacheConfig;
 import com.tmw.backend.masterdata.dto.TolerancePolicyRequest;
 import com.tmw.backend.masterdata.dto.TolerancePolicyResponse;
@@ -31,14 +34,27 @@ import lombok.RequiredArgsConstructor;
 
 @Service
 @RequiredArgsConstructor
-public class TolerancePolicyService {
+public class TolerancePolicyService implements TolerancePolicyApi {
 
     private static final Sort ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
     private static final BigDecimal MAX_PERCENTAGE = new BigDecimal("100");
 
     private final TolerancePolicyRepository policyRepository;
     private final SupplierRepository supplierRepository;
-    private final AuditSnapshotMapper snapshotMapper;
+    private final AuditSnapshotProvider snapshotMapper;
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<TolerancePolicyInfo> findInfoById(UUID policyId) {
+        return policyRepository.findById(policyId)
+                .map(p -> new TolerancePolicyInfo(
+                        p.getId(),
+                        p.isRequireGrn(),
+                        p.getQtyTolerancePct(),
+                        p.getPriceTolerancePct(),
+                        p.getAmountToleranceAbs()
+                ));
+    }
 
     @Transactional(readOnly = true)
     public TolerancePolicy getById(UUID policyId) {

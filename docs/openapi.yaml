@@ -1,0 +1,1308 @@
+openapi: 3.0.3
+info:
+  title: Three-Way Matching API
+  version: 1.0.0
+  description: |
+    API đối chiếu ba chứng từ (PO - GRN - Hóa đơn) cho kế toán phải trả.
+
+    ## Nguyên tắc thiết kế
+    1. **Tách quyền đối chiếu và hạch toán**: matcher tạo đề xuất, approver duyệt, poster/accountant ghi sổ.
+       Một người không được đảm nhiệm hai bước liên tiếp trên cùng một match (lỗi `SOD_VIOLATION`).
+    2. **Kiểm soát hạn mức phân bổ (allocation capacity) khi cập nhật đồng thời**:
+       - Khi tạo match, hệ thống *giữ chỗ* (reserve) số lượng/số tiền trên dòng PO trong một transaction
+         với khóa dòng (`SELECT ... FOR UPDATE`). Vượt hạn mức trả `409 ALLOCATION_CAPACITY_EXCEEDED`.
+       - Khi post, giữ chỗ chuyển thành *đã phân bổ* (allocated). Khi reject/cancel, giữ chỗ được hoàn lại.
+       - Mọi thao tác ghi dùng `If-Match` (ETag = version) và `Idempotency-Key`.
+    3. **Số tiền** là chuỗi thập phân kèm mã tiền tệ để tránh sai số dấu phẩy động.
+    4. **Lỗi** theo RFC 7807 (`application/problem+json`).
+    5. **Audit log** bất biến, ghi tự động cho mọi thay đổi trạng thái.
+
+    ## Vòng đời
+    - Invoice: `RECEIVED -> MATCHING -> MATCHED | EXCEPTION -> APPROVED -> POSTED` (hoặc `REJECTED`, `VOID`)
+    - Match: `PROPOSED -> APPROVED -> POSTED` (hoặc `REJECTED`, `CANCELLED`)
+
+    ## Vai trò (RBAC)
+    `ADMIN`, `BUYER`, `MATCHER`, `APPROVER`, `POSTER`, `ACCOUNTANT`, `AUDITOR` (chỉ đọc).
+
+servers:
+  - url: http://localhost:8080/api
+    description: Local / CI Server
+  - url: https://api.example.com/api
+    description: Production Server
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+  - name: Master data
+  - name: Documents
+  - name: Matching
+  - name: Approval and Posting
+  - name: Exceptions
+  - name: Policies
+  - name: Audit and Reports
+
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Đăng nhập
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Thành công
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, expires_in]
+                properties:
+                  access_token: { type: string }
+                  expires_in: { type: integer, example: 3600 }
+                  user: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Thông tin người dùng hiện tại và vai trò
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /suppliers:
+    get:
+      tags: [Master data]
+      summary: Danh sách nhà cung cấp
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: tax_code
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMeta'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Supplier' }
+    post:
+      tags: [Master data]
+      summary: Tạo nhà cung cấp
+      x-roles: [ADMIN]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SupplierInput' }
+      responses:
+        '201':
+          description: Đã tạo
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Supplier' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /suppliers/{supplierId}:
+    get:
+      tags: [Master data]
+      summary: Chi tiết nhà cung cấp
+      parameters:
+        - { $ref: '#/components/parameters/SupplierId' }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Supplier' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Master data]
+      summary: Cập nhật nhà cung cấp
+      x-roles: [ADMIN]
+      parameters:
+        - { $ref: '#/components/parameters/SupplierId' }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SupplierInput' }
+      responses:
+        '200':
+          description: Đã cập nhật
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Supplier' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '422': { $ref: '#/components/responses/Validation' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
+  /purchase-orders:
+    get:
+      tags: [Documents]
+      summary: Danh sách PO
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: supplier_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string, enum: [OPEN, PARTIALLY_INVOICED, FULLY_INVOICED, CLOSED] }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMeta'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/PurchaseOrder' }
+    post:
+      tags: [Documents]
+      summary: Tạo hoặc import PO
+      x-roles: [ADMIN, BUYER, MATCHER]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PurchaseOrderInput' }
+      responses:
+        '201':
+          description: Đã tạo
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PurchaseOrder' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /purchase-orders/{poId}:
+    get:
+      tags: [Documents]
+      summary: Chi tiết PO kèm hạn mức còn lại của từng dòng
+      parameters:
+        - { $ref: '#/components/parameters/PoId' }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PurchaseOrder' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /purchase-orders/{poId}/lines/{lineId}/capacity:
+    get:
+      tags: [Documents]
+      summary: Hạn mức phân bổ hiện tại của một dòng PO
+      parameters:
+        - { $ref: '#/components/parameters/PoId' }
+        - name: lineId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Capacity' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /goods-receipts:
+    get:
+      tags: [Documents]
+      summary: Danh sách phiếu nhập kho (GRN)
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: purchase_order_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMeta'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/GoodsReceipt' }
+    post:
+      tags: [Documents]
+      summary: Tạo GRN
+      x-roles: [ADMIN, BUYER, MATCHER]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GoodsReceiptInput' }
+      responses:
+        '201':
+          description: Đã tạo
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GoodsReceipt' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /invoices:
+    get:
+      tags: [Documents]
+      summary: Danh sách hóa đơn
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/InvoiceStatus' }
+        - name: supplier_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: issue_date_from
+          in: query
+          schema: { type: string, format: date }
+        - name: issue_date_to
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMeta'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Invoice' }
+    post:
+      tags: [Documents]
+      summary: Nhập hóa đơn (tự kiểm tra trùng theo MST + ký hiệu + số hóa đơn)
+      x-roles: [ADMIN, ACCOUNTANT, MATCHER]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InvoiceInput' }
+      responses:
+        '201':
+          description: Đã tạo
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Invoice' }
+        '409':
+          description: Hóa đơn trùng (`DUPLICATE_INVOICE`)
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /invoices/{invoiceId}:
+    get:
+      tags: [Documents]
+      summary: Chi tiết hóa đơn
+      parameters:
+        - { $ref: '#/components/parameters/InvoiceId' }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Invoice' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /invoices/{invoiceId}/void:
+    post:
+      tags: [Documents]
+      summary: Hủy hóa đơn (chưa post)
+      x-roles: [ADMIN, ACCOUNTANT, APPROVER]
+      parameters:
+        - { $ref: '#/components/parameters/InvoiceId' }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Invoice' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
+  /invoices/{invoiceId}/match-runs:
+    post:
+      tags: [Matching]
+      summary: Chạy đối chiếu tự động cho một hóa đơn
+      description: |
+        Engine tìm PO/GRN ứng viên, tính điểm tin cậy và tạo `MatchProposal` ở trạng thái `PROPOSED`.
+        Trong cùng transaction, hệ thống giữ chỗ hạn mức trên các dòng PO bị ảnh hưởng.
+        Nếu không đủ hạn mức, dòng tương ứng trở thành exception thay vì làm vượt hạn mức.
+      x-roles: [MATCHER]
+      parameters:
+        - { $ref: '#/components/parameters/InvoiceId' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                policy_id:
+                  type: string
+                  format: uuid
+                  description: Bỏ trống để dùng chính sách mặc định theo nhà cung cấp.
+                candidate_po_ids:
+                  type: array
+                  items: { type: string, format: uuid }
+      responses:
+        '201':
+          description: Kết quả đối chiếu
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchRunResult' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /matches:
+    get:
+      tags: [Matching]
+      summary: Danh sách đề xuất đối chiếu
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/MatchStatus' }
+        - name: invoice_id
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMeta'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/MatchProposal' }
+    post:
+      tags: [Matching]
+      summary: Tạo đối chiếu thủ công (ghép một-nhiều, nhiều-một)
+      x-roles: [MATCHER]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ManualMatchInput' }
+      responses:
+        '201':
+          description: Đã tạo và giữ chỗ hạn mức
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchProposal' }
+        '409':
+          description: Vượt hạn mức (`ALLOCATION_CAPACITY_EXCEEDED`) hoặc xung đột trạng thái
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /matches/{matchId}:
+    get:
+      tags: [Matching]
+      summary: Chi tiết đối chiếu
+      parameters:
+        - { $ref: '#/components/parameters/MatchId' }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchProposal' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /matches/{matchId}/cancel:
+    post:
+      tags: [Matching]
+      summary: Hủy đề xuất và hoàn lại hạn mức đã giữ
+      x-roles: [MATCHER, APPROVER]
+      parameters:
+        - { $ref: '#/components/parameters/MatchId' }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchProposal' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
+  /matches/{matchId}/approve:
+    post:
+      tags: [Approval and Posting]
+      summary: Duyệt đối chiếu
+      description: Người duyệt không được trùng với người tạo match (`SOD_VIOLATION`).
+      x-roles: [APPROVER]
+      parameters:
+        - { $ref: '#/components/parameters/MatchId' }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                comment: { type: string }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchProposal' }
+        '403':
+          description: Vi phạm phân tách nhiệm vụ hoặc thiếu quyền
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
+  /matches/{matchId}/reject:
+    post:
+      tags: [Approval and Posting]
+      summary: Từ chối đối chiếu và hoàn lại hạn mức đã giữ
+      x-roles: [APPROVER]
+      parameters:
+        - { $ref: '#/components/parameters/MatchId' }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchProposal' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
+  /matches/{matchId}/post:
+    post:
+      tags: [Approval and Posting]
+      summary: Hạch toán (ghi sổ, chốt phân bổ, tạo bút toán)
+      description: |
+        Chỉ role `POSTER` hoặc `ACCOUNTANT`. Người post không được trùng người tạo hoặc người duyệt.
+        Giữ chỗ chuyển thành phân bổ chính thức trong cùng transaction với việc tạo bút toán.
+      x-roles: [POSTER, ACCOUNTANT]
+      parameters:
+        - { $ref: '#/components/parameters/MatchId' }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '200':
+          description: Đã hạch toán
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostingResult' }
+        '403':
+          description: Vi phạm phân tách nhiệm vụ hoặc thiếu quyền
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
+  /exceptions:
+    get:
+      tags: [Exceptions]
+      summary: Hàng đợi ngoại lệ
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: type
+          in: query
+          schema: { $ref: '#/components/schemas/ExceptionType' }
+        - name: status
+          in: query
+          schema: { type: string, enum: [OPEN, RESOLVED, DISMISSED] }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMeta'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/MatchException' }
+
+  /exceptions/{exceptionId}/resolve:
+    post:
+      tags: [Exceptions]
+      summary: Xử lý ngoại lệ
+      x-roles: [MATCHER, APPROVER]
+      parameters:
+        - name: exceptionId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [OVERRIDE_TOLERANCE, REQUEST_CREDIT_NOTE, REQUEST_GRN, REMATCH, DISMISS]
+                comment: { type: string }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MatchException' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
+  /tolerance-policies:
+    get:
+      tags: [Policies]
+      summary: Danh sách chính sách sai lệch cho phép
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/TolerancePolicy' }
+    post:
+      tags: [Policies]
+      summary: Tạo chính sách
+      x-roles: [ADMIN]
+      parameters:
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TolerancePolicyInput' }
+      responses:
+        '201':
+          description: Đã tạo
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TolerancePolicy' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /tolerance-policies/{policyId}:
+    put:
+      tags: [Policies]
+      summary: Cập nhật chính sách
+      x-roles: [ADMIN]
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TolerancePolicyInput' }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TolerancePolicy' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
+  /audit-logs:
+    get:
+      tags: [Audit and Reports]
+      summary: Nhật ký kiểm toán (chỉ đọc)
+      x-roles: [AUDITOR, ADMIN]
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: entity_type
+          in: query
+          schema: { type: string, enum: [SUPPLIER, INVOICE, PURCHASE_ORDER, GOODS_RECEIPT, MATCH, EXCEPTION, POLICY] }
+        - name: entity_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: actor_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PageMeta'
+                  - type: object
+                    required: [items]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/AuditLog' }
+
+  /reports/vat-input:
+    get:
+      tags: [Audit and Reports]
+      summary: Báo cáo thuế GTGT đầu vào của các hóa đơn đã post
+      x-roles: [AUDITOR, ADMIN, POSTER, ACCOUNTANT]
+      parameters:
+        - name: period
+          in: query
+          required: true
+          description: Kỳ kê khai, định dạng YYYY-MM hoặc YYYY-Qn
+          schema: { type: string, example: '2026-10' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [period, total_vat, rows]
+                properties:
+                  period: { type: string }
+                  total_vat: { $ref: '#/components/schemas/Money' }
+                  rows:
+                    type: array
+                    items: { $ref: '#/components/schemas/VatRow' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  headers:
+    ETag:
+      description: Phiên bản của tài nguyên, dùng cho `If-Match`.
+      schema: { type: string, example: '"7"' }
+
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID do client sinh. Gửi lại cùng key trả về kết quả của lần đầu trong 24 giờ.
+      schema: { type: string, format: uuid }
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: ETag của phiên bản client đã đọc. Sai phiên bản trả `412`, thiếu trả `428`.
+      schema: { type: string }
+    SupplierId:
+      name: supplierId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PoId:
+      name: poId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    InvoiceId:
+      name: invoiceId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    MatchId:
+      name: matchId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+
+  responses:
+    Unauthorized:
+      description: Chưa xác thực
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Không tìm thấy
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: Xung đột trạng thái hoặc dữ liệu
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Validation:
+      description: Dữ liệu không hợp lệ
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PreconditionFailed:
+      description: '`If-Match` không khớp version hiện tại. Client cần tải lại rồi thử lại.'
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    PreconditionRequired:
+      description: Thiếu header `If-Match`
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+
+  schemas:
+    Money:
+      type: string
+      pattern: '^-?\d+(\.\d{1,4})?$'
+      example: '1500000'
+      description: Số thập phân dạng chuỗi.
+
+    Quantity:
+      type: string
+      pattern: '^\d+(\.\d{1,4})?$'
+      example: '10.5'
+
+    Currency:
+      type: string
+      enum: [VND, USD, EUR]
+      default: VND
+
+    PageMeta:
+      type: object
+      properties:
+        next_cursor: { type: string, nullable: true }
+
+    Role:
+      type: string
+      enum: [ADMIN, BUYER, MATCHER, APPROVER, POSTER, ACCOUNTANT, AUDITOR]
+
+    User:
+      type: object
+      required: [id, username, roles]
+      properties:
+        id: { type: string, format: uuid }
+        username: { type: string }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/Role' }
+
+    Problem:
+      type: object
+      description: RFC 7807 kèm mã lỗi nghiệp vụ.
+      required: [type, title, status, code]
+      properties:
+        type: { type: string, example: https://api.example.com/errors/allocation-capacity-exceeded }
+        title: { type: string }
+        status: { type: integer }
+        code:
+          type: string
+          enum:
+            - VALIDATION_ERROR
+            - NOT_FOUND
+            - DUPLICATE_RESOURCE
+            - DUPLICATE_INVOICE
+            - ALLOCATION_CAPACITY_EXCEEDED
+            - INVALID_STATE_TRANSITION
+            - SOD_VIOLATION
+            - FORBIDDEN
+            - VERSION_CONFLICT
+            - PRECONDITION_REQUIRED
+            - IDEMPOTENCY_KEY_REUSED
+        detail: { type: string }
+        trace_id: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+        capacity:
+          allOf:
+            - $ref: '#/components/schemas/Capacity'
+          description: Chỉ có khi `code = ALLOCATION_CAPACITY_EXCEEDED`.
+      example:
+        type: https://api.example.com/errors/allocation-capacity-exceeded
+        title: Vượt hạn mức phân bổ
+        status: 409
+        code: ALLOCATION_CAPACITY_EXCEEDED
+        detail: Dòng PO còn 3 đơn vị, yêu cầu 5.
+        capacity:
+          po_line_id: 3f0c9c4e-1111-4a2b-9c1d-000000000001
+          remaining_qty: '3'
+          remaining_amount: '300000'
+
+    SupplierInput:
+      type: object
+      required: [code, name, tax_code]
+      properties:
+        code: { type: string }
+        name: { type: string }
+        tax_code: { type: string, description: Mã số thuế }
+        address: { type: string }
+
+    Supplier:
+      allOf:
+        - $ref: '#/components/schemas/SupplierInput'
+        - type: object
+          required: [id, version, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            version: { type: integer }
+            created_at: { type: string, format: date-time }
+
+    PurchaseOrderInput:
+      type: object
+      required: [po_number, supplier_id, order_date, currency, lines]
+      properties:
+        po_number: { type: string }
+        supplier_id: { type: string, format: uuid }
+        order_date: { type: string, format: date }
+        currency: { $ref: '#/components/schemas/Currency' }
+        lines:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/PurchaseOrderLineInput' }
+
+    PurchaseOrderLineInput:
+      type: object
+      required: [line_no, item_code, ordered_qty, unit_price, vat_rate]
+      properties:
+        line_no: { type: integer }
+        item_code: { type: string }
+        description: { type: string }
+        ordered_qty: { $ref: '#/components/schemas/Quantity' }
+        unit_price: { $ref: '#/components/schemas/Money' }
+        vat_rate: { type: string, example: '0.10', description: Thuế suất GTGT dạng thập phân }
+
+    PurchaseOrderLine:
+      allOf:
+        - $ref: '#/components/schemas/PurchaseOrderLineInput'
+        - type: object
+          required: [id]
+          properties:
+            id: { type: string, format: uuid }
+            line_amount: { $ref: '#/components/schemas/Money' }
+            capacity: { $ref: '#/components/schemas/Capacity' }
+
+    PurchaseOrder:
+      type: object
+      required: [id, po_number, supplier_id, order_date, currency, status, version, lines]
+      properties:
+        id: { type: string, format: uuid }
+        po_number: { type: string }
+        supplier_id: { type: string, format: uuid }
+        order_date: { type: string, format: date }
+        currency: { $ref: '#/components/schemas/Currency' }
+        status: { type: string, enum: [OPEN, PARTIALLY_INVOICED, FULLY_INVOICED, CLOSED] }
+        total_amount: { $ref: '#/components/schemas/Money' }
+        version: { type: integer }
+        lines:
+          type: array
+          items: { $ref: '#/components/schemas/PurchaseOrderLine' }
+
+    Capacity:
+      type: object
+      description: |
+        Hạn mức phân bổ của một dòng PO.
+        `remaining = ordered - allocated - reserved`.
+        Ràng buộc bất biến: `allocated + reserved <= ordered`.
+      required: [po_line_id, ordered_qty, allocated_qty, reserved_qty, remaining_qty]
+      properties:
+        po_line_id: { type: string, format: uuid }
+        ordered_qty: { $ref: '#/components/schemas/Quantity' }
+        received_qty: { $ref: '#/components/schemas/Quantity' }
+        allocated_qty: { $ref: '#/components/schemas/Quantity' }
+        reserved_qty: { $ref: '#/components/schemas/Quantity' }
+        available_qty: { $ref: '#/components/schemas/Quantity' }
+        remaining_qty: { $ref: '#/components/schemas/Quantity' }
+        ordered_amount: { $ref: '#/components/schemas/Money' }
+        received_amount: { $ref: '#/components/schemas/Money' }
+        allocated_amount: { $ref: '#/components/schemas/Money' }
+        reserved_amount: { $ref: '#/components/schemas/Money' }
+        remaining_amount: { $ref: '#/components/schemas/Money' }
+        version: { type: integer }
+
+    GoodsReceiptInput:
+      type: object
+      required: [grn_number, purchase_order_id, received_date, lines]
+      properties:
+        grn_number: { type: string }
+        purchase_order_id: { type: string, format: uuid }
+        received_date: { type: string, format: date }
+        notes: { type: string }
+        lines:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [po_line_id, received_qty]
+            properties:
+              po_line_id: { type: string, format: uuid }
+              received_qty: { $ref: '#/components/schemas/Quantity' }
+              notes: { type: string }
+
+    GoodsReceipt:
+      allOf:
+        - $ref: '#/components/schemas/GoodsReceiptInput'
+        - type: object
+          required: [id, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            created_at: { type: string, format: date-time }
+
+    InvoiceStatus:
+      type: string
+      enum: [RECEIVED, MATCHING, MATCHED, EXCEPTION, APPROVED, POSTED, REJECTED, VOID]
+
+    InvoiceLineInput:
+      type: object
+      required: [line_no, item_code, qty, unit_price, vat_rate]
+      properties:
+        line_no: { type: integer }
+        po_line_id: { type: string, format: uuid, nullable: true }
+        item_code: { type: string }
+        description: { type: string }
+        qty: { $ref: '#/components/schemas/Quantity' }
+        unit_price: { $ref: '#/components/schemas/Money' }
+        vat_rate: { type: string, example: '0.10' }
+
+    InvoiceInput:
+      type: object
+      required: [supplier_id, invoice_series, invoice_number, issue_date, currency, subtotal, vat_amount, total, lines]
+      properties:
+        supplier_id: { type: string, format: uuid }
+        purchase_order_id: { type: string, format: uuid, nullable: true }
+        invoice_series: { type: string, example: 1C26TAA, description: Ký hiệu hóa đơn }
+        invoice_number: { type: string }
+        issue_date: { type: string, format: date }
+        currency: { $ref: '#/components/schemas/Currency' }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        vat_amount: { $ref: '#/components/schemas/Money' }
+        total: { $ref: '#/components/schemas/Money' }
+        e_invoice_lookup_code: { type: string, description: Mã tra cứu hóa đơn điện tử }
+        po_reference: { type: string, description: Số PO ghi trên hóa đơn, nếu có }
+        lines:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/InvoiceLineInput' }
+
+    Invoice:
+      allOf:
+        - $ref: '#/components/schemas/InvoiceInput'
+        - type: object
+          required: [id, status, version, created_at]
+          properties:
+            id: { type: string, format: uuid }
+            status: { $ref: '#/components/schemas/InvoiceStatus' }
+            version: { type: integer }
+            created_by: { type: string, format: uuid }
+            created_at: { type: string, format: date-time }
+
+    MatchStatus:
+      type: string
+      enum: [PROPOSED, APPROVED, POSTED, REJECTED, CANCELLED]
+
+    ManualMatchInput:
+      type: object
+      required: [invoice_id, allocations]
+      properties:
+        invoice_id: { type: string, format: uuid }
+        allocations:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [invoice_line_id, po_line_id, qty]
+            properties:
+              invoice_line_id: { type: string, format: uuid }
+              po_line_id: { type: string, format: uuid }
+              grn_line_id: { type: string, format: uuid, nullable: true }
+              qty: { $ref: '#/components/schemas/Quantity' }
+              amount: { $ref: '#/components/schemas/Money' }
+
+    MatchLine:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        invoice_line_id: { type: string, format: uuid }
+        po_line_id: { type: string, format: uuid }
+        grn_line_id: { type: string, format: uuid, nullable: true }
+        qty: { $ref: '#/components/schemas/Quantity' }
+        amount: { $ref: '#/components/schemas/Money' }
+        allocation_state: { type: string, enum: [RESERVED, ALLOCATED, RELEASED] }
+        qty_variance: { $ref: '#/components/schemas/Quantity' }
+        price_variance: { $ref: '#/components/schemas/Money' }
+        within_tolerance: { type: boolean }
+
+    MatchProposal:
+      type: object
+      required: [id, invoice_id, status, source, version, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        status: { $ref: '#/components/schemas/MatchStatus' }
+        source: { type: string, enum: [AUTO, MANUAL] }
+        confidence: { type: number, minimum: 0, maximum: 1, example: 0.93 }
+        total_variance: { $ref: '#/components/schemas/Money' }
+        lines:
+          type: array
+          items: { $ref: '#/components/schemas/MatchLine' }
+        exceptions:
+          type: array
+          items: { $ref: '#/components/schemas/MatchException' }
+        proposed_by: { type: string, format: uuid }
+        approved_by: { type: string, format: uuid, nullable: true }
+        posted_by: { type: string, format: uuid, nullable: true }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+
+    MatchRunResult:
+      type: object
+      required: [invoice_id, invoice_status, proposals, exceptions]
+      properties:
+        invoice_id: { type: string, format: uuid }
+        invoice_status: { $ref: '#/components/schemas/InvoiceStatus' }
+        proposals:
+          type: array
+          items: { $ref: '#/components/schemas/MatchProposal' }
+        exceptions:
+          type: array
+          items: { $ref: '#/components/schemas/MatchException' }
+
+    ExceptionType:
+      type: string
+      enum:
+        - PRICE_VARIANCE
+        - QTY_VARIANCE
+        - MISSING_GRN
+        - DUPLICATE_INVOICE
+        - VAT_RATE_MISMATCH
+        - TAX_CODE_MISMATCH
+        - CAPACITY_EXCEEDED
+        - NO_CANDIDATE_PO
+
+    MatchException:
+      type: object
+      required: [id, type, invoice_id, status, version, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/ExceptionType' }
+        invoice_id: { type: string, format: uuid }
+        match_id: { type: string, format: uuid, nullable: true }
+        status: { type: string, enum: [OPEN, RESOLVED, DISMISSED] }
+        details: { type: object, additionalProperties: true }
+        suggested_action: { type: string }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+
+    PostingResult:
+      type: object
+      required: [match, journal_entry_id, posted_at]
+      properties:
+        match: { $ref: '#/components/schemas/MatchProposal' }
+        journal_entry_id: { type: string }
+        posted_at: { type: string, format: date-time }
+        payment_instruction_id: { type: string, nullable: true }
+
+    TolerancePolicyInput:
+      type: object
+      required: [name, qty_tolerance_pct, price_tolerance_pct, amount_tolerance_abs]
+      properties:
+        name: { type: string }
+        supplier_id: { type: string, format: uuid, nullable: true }
+        item_category: { type: string, nullable: true }
+        min_amount: { $ref: '#/components/schemas/Money', nullable: true }
+        max_amount: { $ref: '#/components/schemas/Money', nullable: true }
+        qty_tolerance_pct: { $ref: '#/components/schemas/Quantity', example: '2.0000' }
+        price_tolerance_pct: { $ref: '#/components/schemas/Quantity', example: '1.5000' }
+        amount_tolerance_abs: { $ref: '#/components/schemas/Money', example: '10000.0000' }
+        require_grn: { type: boolean, default: true }
+        is_default: { type: boolean, default: false }
+        active: { type: boolean, default: true }
+
+    TolerancePolicy:
+      allOf:
+        - $ref: '#/components/schemas/TolerancePolicyInput'
+        - type: object
+          required: [id, version]
+          properties:
+            id: { type: string, format: uuid }
+            version: { type: integer }
+
+    AuditLog:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        occurred_at: { type: string, format: date-time }
+        actor_id: { type: string, format: uuid }
+        actor_roles:
+          type: array
+          items: { type: string }
+        action: { type: string, example: MATCH_APPROVED }
+        entity_type: { type: string }
+        entity_id: { type: string, format: uuid }
+        before: { type: object, additionalProperties: true, nullable: true }
+        after: { type: object, additionalProperties: true, nullable: true }
+        request_id: { type: string }
+        ip_address: { type: string }
+
+    VatRow:
+      type: object
+      properties:
+        invoice_id: { type: string, format: uuid }
+        supplier_tax_code: { type: string }
+        invoice_series: { type: string }
+        invoice_number: { type: string }
+        issue_date: { type: string, format: date }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        vat_rate: { type: string }
+        vat_amount: { $ref: '#/components/schemas/Money' }

@@ -1,10 +1,16 @@
 package com.tmw.backend.common.error;
 
+import jakarta.persistence.LockTimeoutException;
 import jakarta.persistence.OptimisticLockException;
+import jakarta.persistence.PessimisticLockException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.DeadlockLoserDataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -31,6 +37,7 @@ public class GlobalExceptionHandler {
 
     private static final MediaType PROBLEM_JSON = MediaType.APPLICATION_PROBLEM_JSON;
     private static final String ERROR_TYPE_BASE = "https://api.example.com/errors/";
+    private static final String DEFAULT_RETRY_AFTER_SECONDS = "1";
 
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ProblemDetailResponse> handleBusinessException(
@@ -138,6 +145,42 @@ public class GlobalExceptionHandler {
         return buildResponse(err.getStatus(), problem);
     }
 
+    @ExceptionHandler({
+            PessimisticLockException.class,
+            LockTimeoutException.class,
+            CannotAcquireLockException.class,
+            PessimisticLockingFailureException.class,
+            DeadlockLoserDataAccessException.class
+    })
+    public ResponseEntity<ProblemDetailResponse> handleLockAcquisitionFailure(
+            Exception ex, HttpServletRequest request
+    ) {
+        String traceId = resolveTraceId(request);
+        boolean isTimeout = isLockTimeout(ex);
+        ErrorCode err = isTimeout ? ErrorCode.LOCK_TIMEOUT : ErrorCode.LOCK_CONFLICT;
+
+        log.warn("Database lock failure [code={}, traceId={}, uri={}, exception={}]",
+                err.getCode(), traceId, request.getRequestURI(), ex.getClass().getSimpleName());
+
+        ProblemDetailResponse problem = ProblemDetailResponse.builder()
+                .type(buildTypeUri(err.getCode()))
+                .title(err.getDefaultTitle())
+                .status(err.getStatus().value())
+                .code(err.getCode())
+                .detail(isTimeout
+                        ? "Hết thời gian chờ khóa dữ liệu do tải đồng thời cao. Vui lòng thử lại sau."
+                        : "Phát hiện xung đột khóa hoặc deadlock khi cập nhật dữ liệu. Vui lòng thử lại.")
+                .instance(request.getRequestURI())
+                .traceId(traceId)
+                .build();
+
+        return ResponseEntity
+                .status(err.getStatus())
+                .header(HttpHeaders.RETRY_AFTER, DEFAULT_RETRY_AFTER_SECONDS)
+                .contentType(PROBLEM_JSON)
+                .body(problem);
+    }
+
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ProblemDetailResponse> handleNotFound(
             NoResourceFoundException ex, HttpServletRequest request
@@ -241,6 +284,22 @@ public class GlobalExceptionHandler {
 
     private String buildTypeUri(String code) {
         return ERROR_TYPE_BASE + code.toLowerCase(Locale.ROOT).replace('_', '-');
+    }
+
+    private boolean isLockTimeout(Throwable ex) {
+        Throwable current = ex;
+        while (current != null) {
+            if (current instanceof LockTimeoutException) {
+                return true;
+            }
+            String msg = current.getMessage();
+            if (msg != null && (msg.toLowerCase(Locale.ROOT).contains("lock timeout")
+                    || msg.toLowerCase(Locale.ROOT).contains("canceling statement due to lock timeout"))) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     private String resolveTraceId(HttpServletRequest request) {

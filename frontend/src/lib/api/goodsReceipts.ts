@@ -1,5 +1,5 @@
 import { apiClient } from './axiosClient';
-import { CursorResponse } from './types';
+import { CursorResponse, normalizeCursorResponse, unwrapEntity } from './types';
 
 export interface GoodsReceiptLineDto {
   id: string;
@@ -39,12 +39,12 @@ export async function listGoodsReceipts(params?: {
   const { data } = await apiClient.get<CursorResponse<GoodsReceiptDto>>('/api/goods-receipts', {
     params,
   });
-  return data;
+  return normalizeCursorResponse<GoodsReceiptDto>(data);
 }
 
 export async function createGoodsReceipt(
   payload: CreateGoodsReceiptPayload
 ): Promise<GoodsReceiptDto> {
   const { data } = await apiClient.post<GoodsReceiptDto>('/api/goods-receipts', payload);
-  return data;
+  return unwrapEntity<GoodsReceiptDto>(data);
 }
