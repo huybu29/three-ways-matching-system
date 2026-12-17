@@ -3,15 +3,15 @@ package com.tmw.backend.masterdata.service;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-
+import java.util.Optional;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import com.tmw.backend.audit.aop.AuditSnapshotMapper;
+import com.tmw.backend.masterdata.api.SupplierInfo;
 import com.tmw.backend.audit.api.AuditContextHolder;
+import com.tmw.backend.audit.api.AuditSnapshotProvider;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
@@ -22,18 +22,29 @@ import com.tmw.backend.masterdata.dto.SupplierRequest;
 import com.tmw.backend.masterdata.dto.SupplierResponse;
 import com.tmw.backend.masterdata.entity.Supplier;
 import com.tmw.backend.masterdata.repository.SupplierRepository;
-
+import com.tmw.backend.masterdata.api.SupplierApi;
 import lombok.RequiredArgsConstructor;
 
 @Service
 @RequiredArgsConstructor
-public class SupplierService {
+public class SupplierService implements SupplierApi {
 
     private static final Sort ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
 
     private final SupplierRepository repository;
-    private final AuditSnapshotMapper snapshotMapper;
+    private final AuditSnapshotProvider snapshotMapper;
 
+    @Override
+    @Transactional(readOnly = true)
+    public boolean existsById(UUID supplierId) {
+        return repository.existsById(supplierId);
+    }
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<SupplierInfo> findById(UUID supplierId) {
+        return repository.findById(supplierId)
+                .map(s -> new SupplierInfo(s.getId(), s.getTaxCode()));
+    }
     @Transactional
     @Audited(entityType = "SUPPLIER", action = "CREATE")
     public Supplier create(SupplierRequest request) {
@@ -137,4 +148,6 @@ public class SupplierService {
             );
         }
     }
+ 
+
 }

@@ -28,11 +28,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
 
     let cancelled = false;
     import('@/mocks/browser')
-      .then(({ worker }) =>
-        worker.start({
-          onUnhandledRequest: 'bypass',
-        })
-      )
+      .then(({ ensureMockWorkerStarted }) => ensureMockWorkerStarted())
       .then(() => {
         if (!cancelled) setMockReady(true);
       });

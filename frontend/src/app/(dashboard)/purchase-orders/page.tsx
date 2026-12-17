@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, Fragment, useCallback, useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Lock, Plus, Trash2, X } from 'lucide-react';
 import { ApiErrorAlert } from '@/components/common/ApiErrorAlert';
 import { PoLineCapacityBar } from '@/components/po/PoLineCapacityBar';
@@ -26,7 +26,7 @@ interface DraftPoLine {
 
 export default function PurchaseOrdersPage() {
   const { hasAnyRole } = useAuth();
-  const canWritePo = hasAnyRole(['ADMIN', 'BUYER']);
+  const canWritePo = hasAnyRole(['ADMIN', 'MATCHER']);
 
   const [orders, setOrders] = useState<PurchaseOrderDto[]>([]);
   const [suppliers, setSuppliers] = useState<SupplierDto[]>([]);
@@ -222,7 +222,7 @@ export default function PurchaseOrdersPage() {
                 const isExpanded = expandedId === po.id;
                 const detail = poDetails[po.id];
                 return (
-                  <>
+                  <Fragment key={po.id}>
                     <tr
                       key={po.id}
                       onClick={() => toggleExpand(po.id)}
@@ -337,7 +337,7 @@ export default function PurchaseOrdersPage() {
                         </td>
                       </tr>
                     )}
-                  </>
+                  </Fragment>
                 );
               })
             )}

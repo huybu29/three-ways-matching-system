@@ -30,7 +30,7 @@ interface MockPolicy {
 
 const idempotencyStore = new Map<string, { bodyHash: string; status: number; payload: unknown; etag?: string }>();
 
-const suppliers: MockSupplier[] = [
+const DEFAULT_SUPPLIERS: MockSupplier[] = [
   {
     id: '10000000-0000-0000-0000-000000000001',
     code: 'SUP-VN-001',
@@ -50,6 +50,22 @@ const suppliers: MockSupplier[] = [
     created_at: '2026-11-02T09:30:00Z',
   },
 ];
+
+function loadSuppliers(): MockSupplier[] {
+  if (typeof window === 'undefined') return [...DEFAULT_SUPPLIERS];
+  const raw = window.localStorage.getItem('tmw_mock_suppliers');
+  if (!raw) {
+    window.localStorage.setItem('tmw_mock_suppliers', JSON.stringify(DEFAULT_SUPPLIERS));
+    return [...DEFAULT_SUPPLIERS];
+  }
+  return JSON.parse(raw) as MockSupplier[];
+}
+
+function saveSuppliers(list: MockSupplier[]): void {
+  if (typeof window !== 'undefined') {
+    window.localStorage.setItem('tmw_mock_suppliers', JSON.stringify(list));
+  }
+}
 
 const policies: MockPolicy[] = [
   {
@@ -77,6 +93,7 @@ const ROLE_BY_USERNAME: Record<string, UserRole[]> = {
   approver: ['APPROVER'],
   matcher: ['MATCHER'],
 };
+
 const mockPurchaseOrders = [
   {
     id: '30000000-0000-0000-0000-000000000001',
@@ -139,6 +156,7 @@ const mockInvoices = [
     created_at: '2026-11-14T11:00:00Z',
   },
 ];
+
 function problemResponse(status: number, code: string, title: string, detail: string) {
   return HttpResponse.json(
     {
@@ -182,6 +200,7 @@ export const handlers = [
   }),
 
   http.get('*/api/suppliers', ({ request }) => {
+    const suppliers = loadSuppliers();
     const url = new URL(request.url);
     const taxCode = url.searchParams.get('tax_code')?.trim();
     const filtered = taxCode
@@ -196,6 +215,7 @@ export const handlers = [
   }),
 
   http.get('*/api/suppliers/:id', ({ params }) => {
+    const suppliers = loadSuppliers();
     const found = suppliers.find((s) => s.id === params.id);
     if (!found) {
       return problemResponse(404, 'RESOURCE_NOT_FOUND', 'Không tìm thấy', `Không tìm thấy nhà cung cấp ${params.id}`);
@@ -206,6 +226,7 @@ export const handlers = [
   }),
 
   http.post('*/api/suppliers', async ({ request }) => {
+    const suppliers = loadSuppliers();
     const idemKey = request.headers.get('Idempotency-Key');
     const rawText = await request.text();
 
@@ -257,6 +278,7 @@ export const handlers = [
       created_at: new Date().toISOString(),
     };
     suppliers.unshift(created);
+    saveSuppliers(suppliers);
 
     if (idemKey) {
       idempotencyStore.set(idemKey, {
@@ -274,6 +296,7 @@ export const handlers = [
   }),
 
   http.put('*/api/suppliers/:id', async ({ params, request }) => {
+    const suppliers = loadSuppliers();
     const found = suppliers.find((s) => s.id === params.id);
     if (!found) {
       return problemResponse(404, 'RESOURCE_NOT_FOUND', 'Không tìm thấy', `Không tìm thấy nhà cung cấp ${params.id}`);
@@ -297,6 +320,7 @@ export const handlers = [
     found.tax_code = body.tax_code.trim();
     found.address = body.address?.trim() || null;
     found.version += 1;
+    saveSuppliers(suppliers);
 
     return HttpResponse.json(found, {
       headers: { ETag: `"${found.version}"` },
@@ -362,14 +386,26 @@ export const handlers = [
         `Chính sách đã bị cập nhật bởi người khác (hiện tại=${found.version}).`
       );
     }
-    http.get('*/api/purchase-orders', () =>
+
+    const body = (await request.json()) as Partial<MockPolicy>;
+    Object.assign(found, body);
+    found.version += 1;
+
+    return HttpResponse.json(found, {
+      headers: { ETag: `"${found.version}"` },
+    });
+  }),
+
+  http.get('*/api/purchase-orders', () =>
     HttpResponse.json({ items: mockPurchaseOrders, next_cursor: null, has_more: false })
   ),
+
   http.get('*/api/purchase-orders/:id', ({ params }) => {
     const found = mockPurchaseOrders.find((p) => p.id === params.id);
     if (!found) return problemResponse(404, 'NOT_FOUND', 'Không tìm thấy PO', 'PO không tồn tại');
     return HttpResponse.json(found, { headers: { ETag: `"${found.version}"` } });
   }),
+
   http.post('*/api/purchase-orders', async ({ request }) => {
     const body = (await request.json()) as Record<string, unknown>;
     const created = {
@@ -383,6 +419,7 @@ export const handlers = [
     mockPurchaseOrders.unshift(created as (typeof mockPurchaseOrders)[number]);
     return HttpResponse.json(created, { status: 201, headers: { ETag: '"0"' } });
   }),
+
   http.post('*/api/purchase-orders/:id/close', ({ params }) => {
     const found = mockPurchaseOrders.find((p) => p.id === params.id);
     if (!found) return problemResponse(404, 'NOT_FOUND', 'Không tìm thấy PO', 'PO không tồn tại');
@@ -390,23 +427,28 @@ export const handlers = [
     found.version += 1;
     return HttpResponse.json(found, { headers: { ETag: `"${found.version}"` } });
   }),
+
   http.get('*/api/goods-receipts', () =>
     HttpResponse.json({ items: mockGoodsReceipts, next_cursor: null, has_more: false })
   ),
+
   http.post('*/api/goods-receipts', async ({ request }) => {
     const body = (await request.json()) as Record<string, unknown>;
     const created = { id: crypto.randomUUID(), ...body, created_at: new Date().toISOString() };
     mockGoodsReceipts.unshift(created as (typeof mockGoodsReceipts)[number]);
     return HttpResponse.json(created, { status: 201 });
   }),
+
   http.get('*/api/invoices', () =>
     HttpResponse.json({ items: mockInvoices, next_cursor: null, has_more: false })
   ),
+
   http.get('*/api/invoices/:id', ({ params }) => {
     const found = mockInvoices.find((i) => i.id === params.id);
     if (!found) return problemResponse(404, 'NOT_FOUND', 'Không tìm thấy HĐ', 'Hóa đơn không tồn tại');
     return HttpResponse.json(found, { headers: { ETag: `"${found.version}"` } });
   }),
+
   http.post('*/api/invoices', async ({ request }) => {
     const body = (await request.json()) as {
       supplier_id: string;
@@ -439,6 +481,7 @@ export const handlers = [
     mockInvoices.unshift(created as (typeof mockInvoices)[number]);
     return HttpResponse.json(created, { status: 201, headers: { ETag: '"0"' } });
   }),
+
   http.post('*/api/invoices/:id/void', async ({ params, request }) => {
     const found = mockInvoices.find((i) => i.id === params.id);
     if (!found) return problemResponse(404, 'NOT_FOUND', 'Không tìm thấy HĐ', 'Hóa đơn không tồn tại');
@@ -454,13 +497,5 @@ export const handlers = [
     found.status_reason = body.reason || null;
     found.version += 1;
     return HttpResponse.json(found, { headers: { ETag: `"${found.version}"` } });
-  })
-    const body = (await request.json()) as Partial<MockPolicy>;
-    Object.assign(found, body);
-    found.version += 1;
-
-    return HttpResponse.json(found, {
-      headers: { ETag: `"${found.version}"` },
-    });
   }),
 ];

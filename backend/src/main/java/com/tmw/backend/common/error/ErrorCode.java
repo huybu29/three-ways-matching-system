@@ -1,8 +1,9 @@
 package com.tmw.backend.common.error;
 
+import org.springframework.http.HttpStatus;
+
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.HttpStatus;
 
 @Getter
 @RequiredArgsConstructor
@@ -25,6 +26,7 @@ public enum ErrorCode {
     IDEMPOTENCY_KEY_REUSED("Idempotency-Key đã được sử dụng với nội dung yêu cầu khác", HttpStatus.CONFLICT),
     LOCK_CONFLICT("Xung đột khóa dữ liệu đồng thời. Vui lòng thử lại sau giây lát", HttpStatus.CONFLICT),
 
+    DUPLICATE_SUPPLIER("Nhà cung cấp đã tồn tại trong hệ thống", HttpStatus.CONFLICT),
     // 412 Precondition Failed
     VERSION_CONFLICT("Phiên bản tài nguyên đã thay đổi. Vui lòng tải lại và thử lại", HttpStatus.PRECONDITION_FAILED),
 
@@ -39,6 +41,9 @@ public enum ErrorCode {
     // 503 Service Unavailable
     LOCK_TIMEOUT("Hệ thống đang bận xử lý khóa dữ liệu. Vui lòng thử lại sau", HttpStatus.SERVICE_UNAVAILABLE);
 
+    DUPLICATE_RESOURCE("Tài nguyên đã tồn tại", HttpStatus.CONFLICT),
+    RESOURCE_NOT_FOUND("Không tìm thấy tài nguyên", HttpStatus.UNPROCESSABLE_ENTITY),;
+    
     private final String defaultTitle;
     private final HttpStatus status;
 
