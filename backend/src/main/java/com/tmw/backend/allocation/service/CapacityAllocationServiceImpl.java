@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -82,6 +83,17 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
     @Override
     @Transactional
     public CapacitySnapshot reserve(UUID poLineId, BigDecimal qty, BigDecimal amount, boolean requireGrn) {
+        validatePoLineId(poLineId);
+        BigDecimal normQty = normalizePositive(qty, "qty");
+        BigDecimal normAmount = normalizeNonNegative(amount, "amount");
+
+        PoLineCapacity capacity = getCapacityForUpdateOrThrow(poLineId);
+        capacity.reserve(normQty, normAmount, requireGrn);
+        PoLineCapacity saved = capacityRepository.saveAndFlush(capacity);
+
+        CapacitySnapshot snapshot = saved.toSnapshot();
+        eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
+        return snapshot;
         Timer.Sample sample = Timer.start();
         try {
             validatePoLineId(poLineId);
@@ -114,6 +126,9 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
         BigDecimal normQty = normalizePositive(qty, "qty");
         BigDecimal normAmount = normalizeNonNegative(amount, "amount");
 
+        PoLineCapacity capacity = getCapacityForUpdateOrThrow(poLineId);
+        capacity.confirm(normQty, normAmount);
+        PoLineCapacity saved = capacityRepository.saveAndFlush(capacity);
         int updatedRows = capacityRepository.conditionalConfirm(poLineId, normQty, normAmount);
         PoLineCapacity current = getCapacityOrThrow(poLineId);
 
@@ -124,7 +139,7 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
             );
         }
 
-        CapacitySnapshot snapshot = current.toSnapshot();
+        CapacitySnapshot snapshot = saved.toSnapshot();
         eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
         return snapshot;
     }
@@ -136,6 +151,9 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
         BigDecimal normQty = normalizePositive(qty, "qty");
         BigDecimal normAmount = normalizeNonNegative(amount, "amount");
 
+        PoLineCapacity capacity = getCapacityForUpdateOrThrow(poLineId);
+        capacity.release(normQty, normAmount);
+        PoLineCapacity saved = capacityRepository.saveAndFlush(capacity);
         int updatedRows = capacityRepository.conditionalRelease(poLineId, normQty, normAmount);
         PoLineCapacity current = getCapacityOrThrow(poLineId);
 
@@ -146,7 +164,7 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
             );
         }
 
-        CapacitySnapshot snapshot = current.toSnapshot();
+        CapacitySnapshot snapshot = saved.toSnapshot();
         eventPublisher.publishEvent(new PoLineCapacityChanged(poLineId, snapshot));
         return snapshot;
     }
@@ -158,9 +176,11 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
         BigDecimal normQty = normalizePositive(qty, "received_qty");
         BigDecimal normAmount = normalizeNonNegative(amount, "received_amount");
 
-        int updatedRows = capacityRepository.conditionalAddReceived(poLineId, normQty, normAmount);
-        PoLineCapacity current = getCapacityOrThrow(poLineId);
+        PoLineCapacity capacity = getCapacityForUpdateOrThrow(poLineId);
+        capacity.addReceived(normQty, normAmount);
+        PoLineCapacity saved = capacityRepository.saveAndFlush(capacity);
 
+        CapacitySnapshot snapshot = saved.toSnapshot();
         if (updatedRows == 0) {
             throw new BusinessException(
                     ErrorCode.RESOURCE_NOT_FOUND,
@@ -206,14 +226,42 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
             validatePoLineId(item.poLineId());
         }
 
+        // Sắp xếp theo poLineId tăng dần trước khi khóa SELECT ... FOR UPDATE để chống Deadlock
         List<AllocationLineRequest> sortedItems = items.stream()
                 .sorted(Comparator.comparing(AllocationLineRequest::poLineId))
                 .toList();
 
+        List<UUID> distinctSortedIds = sortedItems.stream()
+                .map(AllocationLineRequest::poLineId)
+                .distinct()
+                .toList();
+
+        Map<UUID, PoLineCapacity> lockedCapacities = capacityRepository
+                .findAllByPoLineIdInForUpdate(distinctSortedIds)
+                .stream()
+                .collect(Collectors.toMap(PoLineCapacity::getPoLineId, Function.identity()));
+
+        for (UUID id : distinctSortedIds) {
+            if (!lockedCapacities.containsKey(id)) {
+                throw new BusinessException(
+                        ErrorCode.RESOURCE_NOT_FOUND,
+                        "Không tìm thấy dữ liệu hạn mức cho PO line: " + id
+                );
+            }
+        }
+
         Map<UUID, CapacitySnapshot> snapshotByLineId = new HashMap<>();
         for (AllocationLineRequest item : sortedItems) {
-            CapacitySnapshot updated = reserve(item.poLineId(), item.qty(), item.amount(), item.requireGrn());
-            snapshotByLineId.put(item.poLineId(), updated);
+            BigDecimal normQty = normalizePositive(item.qty(), "qty");
+            BigDecimal normAmount = normalizeNonNegative(item.amount(), "amount");
+
+            PoLineCapacity capacity = lockedCapacities.get(item.poLineId());
+            capacity.reserve(normQty, normAmount, item.requireGrn());
+            PoLineCapacity saved = capacityRepository.saveAndFlush(capacity);
+
+            CapacitySnapshot snapshot = saved.toSnapshot();
+            snapshotByLineId.put(item.poLineId(), snapshot);
+            eventPublisher.publishEvent(new PoLineCapacityChanged(item.poLineId(), snapshot));
         }
 
         List<CapacitySnapshot> orderedResults = new ArrayList<>(items.size());
@@ -228,6 +276,14 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND,
                         "Khong tim thay du lieu han muc cho PO line: " + poLineId
+                ));
+    }
+
+    private PoLineCapacity getCapacityForUpdateOrThrow(UUID poLineId) {
+        return capacityRepository.findByPoLineIdForUpdate(poLineId)
+                .orElseThrow(() -> new BusinessException(
+                        ErrorCode.RESOURCE_NOT_FOUND,
+                        "Không tìm thấy dữ liệu hạn mức cho PO line: " + poLineId
                 ));
     }
 
