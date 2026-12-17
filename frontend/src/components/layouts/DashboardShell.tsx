@@ -30,21 +30,18 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Đơn đặt hàng (PO)',
     icon: FileSpreadsheet,
     roles: ['ADMIN', 'BUYER', 'MATCHER', 'APPROVER', 'ACCOUNTANT'],
-    badge: 'GĐ2',
   },
   {
     href: '/goods-receipts',
     label: 'Phiếu nhập kho (GRN)',
     icon: PackageCheck,
     roles: ['ADMIN', 'BUYER', 'MATCHER', 'ACCOUNTANT'],
-    badge: 'GĐ2',
   },
   {
     href: '/invoices',
     label: 'Hóa đơn GTGT',
     icon: FileCheck2,
     roles: ['ADMIN', 'ACCOUNTANT', 'MATCHER', 'APPROVER'],
-    badge: 'GĐ2',
   },
 ];
 

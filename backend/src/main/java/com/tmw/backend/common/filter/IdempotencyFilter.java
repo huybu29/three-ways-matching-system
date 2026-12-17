@@ -83,6 +83,8 @@ public class IdempotencyFilter extends OncePerRequestFilter {
         String path = request.getRequestURI();
         return path.startsWith("/auth/")
                 || path.startsWith("/v1/auth/")
+                || path.startsWith("/api/auth/")
+                || path.startsWith("/api/v1/auth/")
                 || path.startsWith("/actuator/");
     }
 

@@ -12,7 +12,9 @@ public record SupplierResponse(
         String name,
         @JsonProperty("tax_code") String taxCode,
         String address,
+        Integer version,
         @JsonProperty("created_at") Instant createdAt
+
 ) {
     public static SupplierResponse from(Supplier s) {
         if (s == null) {
@@ -24,6 +26,7 @@ public record SupplierResponse(
                 s.getName(),
                 s.getTaxCode(),
                 s.getAddress(),
+                s.getVersion(),
                 s.getCreatedAt()
         );
     }

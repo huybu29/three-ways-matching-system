@@ -11,8 +11,8 @@ import com.tmw.backend.approval.api.ApprovalService;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
-import com.tmw.backend.invoice.entity.Invoice;
-import com.tmw.backend.invoice.repository.InvoiceRepository;
+import com.tmw.backend.invoice.api.InvoiceApi;
+import com.tmw.backend.invoice.api.InvoiceInfo;
 import com.tmw.backend.matching.api.MatchLifecycleApi;
 import com.tmw.backend.matching.api.MatchProposal;
 
@@ -23,7 +23,7 @@ import lombok.RequiredArgsConstructor;
 public class ApprovalServiceImpl implements ApprovalService {
 
     private final MatchLifecycleApi matchLifecycleApi;
-    private final InvoiceRepository invoiceRepository;
+    private final InvoiceApi invoiceApi;
     private final CapacityAllocationService capacityAllocationService;
 
     @Override
@@ -69,12 +69,12 @@ public class ApprovalServiceImpl implements ApprovalService {
             );
         }
 
-        Invoice invoice = invoiceRepository.findById(invoiceId)
+        InvoiceInfo invoice = invoiceApi.findById(invoiceId)
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND,
                         "Không tìm thấy hóa đơn: " + invoiceId
                 ));
-        if (approverId.equals(invoice.getCreatedBy())) {
+        if (approverId.equals(invoice.createdBy())) {
             throw new BusinessException(
                     ErrorCode.SOD_VIOLATION,
                     "Vi phạm SoD: Người phê duyệt không được trùng với người tạo hóa đơn"

@@ -1,0 +1,295 @@
+{
+  "info": {
+    "_postman_id": "b7c4e910-4f2a-4d8e-9a1b-000000000010",
+    "name": "01 - Auth & Master Data (Supplier, Tolerance Policy)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "01. Login thất bại (Sai mật khẩu -> 401)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status code is 401', () => {",
+              "    pm.response.to.have.status(401);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{adminUsername}}\",\n  \"password\": \"wrong-password-123\"\n}"
+        },
+        "url": "{{baseUrl}}/api/auth/login"
+      }
+    },
+    {
+      "name": "02. Login Admin thành công (200 + Lưu accessToken)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const suffix = String(Date.now()).slice(-6);",
+              "pm.environment.set('runSuffix', suffix);",
+              "pm.environment.set('supplierTaxCode', '030' + String(Math.floor(1000000 + Math.random() * 8999999)));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Login returns 200 OK', () => pm.response.to.have.status(200));",
+              "const json = pm.response.json();",
+              "pm.test('Response contains access_token', () => {",
+              "    pm.expect(json.access_token).to.be.a('string').and.not.empty;",
+              "});",
+              "pm.environment.set('accessToken', json.access_token);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{adminUsername}}\",\n  \"password\": \"{{adminPassword}}\"\n}"
+        },
+        "url": "{{baseUrl}}/api/auth/login"
+      }
+    },
+    {
+      "name": "03. Tạo Nhà cung cấp (201 + Idempotency-Key + ETag)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.environment.set('idemKey', pm.variables.replaceIn('{{$guid}}'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create Supplier returns 201', () => pm.response.to.have.status(201));",
+              "const json = pm.response.json();",
+              "pm.environment.set('supplierId', json.id);",
+              "const etag = pm.response.headers.get('ETag') || '\"0\"';",
+              "pm.environment.set('supplierEtag', etag);",
+              "pm.test('ETag header is present', () => pm.expect(etag).to.include('0'));"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{idemKey}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"code\": \"SUP-QA-{{runSuffix}}\",\n  \"name\": \"Công ty QA Automation {{runSuffix}}\",\n  \"tax_code\": \"{{supplierTaxCode}}\",\n  \"address\": \"Quận 1, TP. Hồ Chí Minh\"\n}"
+        },
+        "url": "{{baseUrl}}/api/suppliers"
+      }
+    },
+    {
+      "name": "04. Replay cùng Idempotency-Key & Payload (201 + X-Idempotency-Replayed)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Idempotent replay returns 201', () => pm.response.to.have.status(201));",
+              "pm.test('Has X-Idempotency-Replayed header', () => {",
+              "    pm.expect(pm.response.headers.get('X-Idempotency-Replayed')).to.eql('true');",
+              "});",
+              "pm.test('Returns exact same supplier ID', () => {",
+              "    pm.expect(pm.response.json().id).to.eql(pm.environment.get('supplierId'));",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{idemKey}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"code\": \"SUP-QA-{{runSuffix}}\",\n  \"name\": \"Công ty QA Automation {{runSuffix}}\",\n  \"tax_code\": \"{{supplierTaxCode}}\",\n  \"address\": \"Quận 1, TP. Hồ Chí Minh\"\n}"
+        },
+        "url": "{{baseUrl}}/api/suppliers"
+      }
+    },
+    {
+      "name": "05. Tạo Nhà cung cấp trùng MST (409 DUPLICATE_RESOURCE)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Duplicate tax_code returns 409', () => pm.response.to.have.status(409));",
+              "pm.test('RFC 7807 code is DUPLICATE_RESOURCE', () => {",
+              "    pm.expect(pm.response.json().code).to.eql('DUPLICATE_RESOURCE');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"code\": \"SUP-DUP-{{runSuffix}}\",\n  \"name\": \"Công ty Trùng MST\",\n  \"tax_code\": \"{{supplierTaxCode}}\",\n  \"address\": \"Bình Thạnh, TP. HCM\"\n}"
+        },
+        "url": "{{baseUrl}}/api/suppliers"
+      }
+    },
+    {
+      "name": "06. Cập nhật NCC thiếu If-Match (428 PRECONDITION_REQUIRED)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Missing If-Match returns 428', () => pm.response.to.have.status(428));",
+              "pm.expect(pm.response.json().code).to.eql('PRECONDITION_REQUIRED');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"code\": \"SUP-QA-{{runSuffix}}\",\n  \"name\": \"Tên mới không có If-Match\",\n  \"tax_code\": \"{{supplierTaxCode}}\",\n  \"address\": \"TP. HCM\"\n}"
+        },
+        "url": "{{baseUrl}}/api/suppliers/{{supplierId}}"
+      }
+    },
+    {
+      "name": "07. Cập nhật NCC sai If-Match (412 VERSION_CONFLICT)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Stale If-Match returns 412', () => pm.response.to.have.status(412));",
+              "pm.expect(pm.response.json().code).to.eql('VERSION_CONFLICT');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "If-Match", "value": "\"999\"" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"code\": \"SUP-QA-{{runSuffix}}\",\n  \"name\": \"Tên mới sai version\",\n  \"tax_code\": \"{{supplierTaxCode}}\",\n  \"address\": \"TP. HCM\"\n}"
+        },
+        "url": "{{baseUrl}}/api/suppliers/{{supplierId}}"
+      }
+    },
+    {
+      "name": "08. Cập nhật NCC đúng If-Match (200 OK + Tăng ETag)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Valid If-Match returns 200', () => pm.response.to.have.status(200));",
+              "const newEtag = pm.response.headers.get('ETag');",
+              "pm.test('ETag incremented to \"1\"', () => pm.expect(newEtag).to.eql('\"1\"'));",
+              "pm.environment.set('supplierEtag', newEtag);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "PUT",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "If-Match", "value": "{{supplierEtag}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"code\": \"SUP-QA-{{runSuffix}}\",\n  \"name\": \"Công ty QA Automation Updated\",\n  \"tax_code\": \"{{supplierTaxCode}}\",\n  \"address\": \"Bình Thạnh, TP. Hồ Chí Minh\"\n}"
+        },
+        "url": "{{baseUrl}}/api/suppliers/{{supplierId}}"
+      }
+    },
+    {
+      "name": "09. Tạo Chính sách dung sai cho NCC (201 Created)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create Policy returns 201', () => pm.response.to.have.status(201));",
+              "const json = pm.response.json();",
+              "pm.environment.set('policyId', json.id);",
+              "pm.environment.set('policyEtag', pm.response.headers.get('ETag') || '\"0\"');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Policy QA {{runSuffix}}\",\n  \"supplier_id\": \"{{supplierId}}\",\n  \"qty_tolerance_pct\": \"2.0000\",\n  \"price_tolerance_pct\": \"1.5000\",\n  \"amount_tolerance_abs\": \"10000.0000\",\n  \"require_grn\": true,\n  \"is_default\": false,\n  \"active\": true\n}"
+        },
+        "url": "{{baseUrl}}/api/tolerance-policies"
+      }
+    }
+  ]
+}

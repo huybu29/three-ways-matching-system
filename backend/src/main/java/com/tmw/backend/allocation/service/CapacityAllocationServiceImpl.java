@@ -8,7 +8,7 @@ import com.tmw.backend.allocation.api.PoLineCapacityChanged;
 import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
+import com.tmw.backend.allocation.api.PoLineCapacity;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -126,6 +127,19 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
     public CapacitySnapshot getSnapshot(UUID poLineId) {
         validatePoLineId(poLineId);
         return getCapacityOrThrow(poLineId).toSnapshot();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, CapacitySnapshot> getSnapshots(List<UUID> poLineIds) {
+        if (poLineIds == null || poLineIds.isEmpty()) {
+            return Map.of();
+        }
+        return capacityRepository.findAllByPoLineIdIn(poLineIds).stream()
+                .collect(Collectors.toMap(
+                        PoLineCapacity::getPoLineId,
+                        PoLineCapacity::toSnapshot
+                ));
     }
 
     @Override

@@ -10,8 +10,8 @@ import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.invoice.api.InvoiceLifecycleApi;
 import com.tmw.backend.invoice.api.InvoiceStatus;
-import com.tmw.backend.invoice.entity.Invoice;
-import com.tmw.backend.invoice.repository.InvoiceRepository;
+import com.tmw.backend.invoice.api.InvoiceApi;
+import com.tmw.backend.invoice.api.InvoiceInfo;
 import com.tmw.backend.matching.api.MatchLifecycleApi;
 import com.tmw.backend.matching.api.MatchProposal;
 import com.tmw.backend.matching.api.MatchStatus;
@@ -25,7 +25,7 @@ import lombok.RequiredArgsConstructor;
 public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
 
     private final MatchProposalRepository matchProposalRepository;
-    private final InvoiceRepository invoiceRepository;
+    private final InvoiceApi invoiceApi;
     private final MatchStateMachine matchStateMachine;
     private final InvoiceLifecycleApi invoiceLifecycleApi;
 
@@ -61,16 +61,16 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
             );
         }
 
-        Invoice invoice = invoiceRepository.findById(match.getInvoiceId())
+        InvoiceInfo invoice = invoiceApi.findById(match.getInvoiceId())
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND,
                         "Không tìm thấy hóa đơn: " + match.getInvoiceId()
                 ));
 
-        if (invoice.getStatus() == InvoiceStatus.RECEIVED) {
-            invoiceLifecycleApi.markMatching(invoice.getId());
+        if (invoice.status() == InvoiceStatus.RECEIVED) {
+            invoiceLifecycleApi.markMatching(invoice.id());
         }
-        invoiceLifecycleApi.markMatched(invoice.getId());
+        invoiceLifecycleApi.markMatched(invoice.id());
         return match.toProposal();
     }
 

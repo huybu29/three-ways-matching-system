@@ -11,7 +11,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,10 +18,11 @@ import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.matching.candidate.PoCandidateQueryRepository.ConsumedQtyProjection;
 import com.tmw.backend.matching.candidate.PoCandidateQueryRepository.GrnLineProjection;
-import com.tmw.backend.matching.candidate.PoCandidateQueryRepository.PoLineProjection;
 import com.tmw.backend.matching.scoring.ConfidenceBreakdown;
 import com.tmw.backend.matching.scoring.ConfidenceInput;
 import com.tmw.backend.matching.scoring.ConfidenceScorer;
+import com.tmw.backend.purchaseorder.api.PoLineCandidateInfo;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderApi;
 
 import lombok.RequiredArgsConstructor;
 
@@ -34,6 +34,7 @@ public class CandidateFinder {
     private static final BigDecimal HUNDRED = new BigDecimal("100");
     private static final UUID NON_MATCHING_PO_SENTINEL = UUID.fromString("00000000-0000-0000-0000-000000000000");
 
+    private final PurchaseOrderApi purchaseOrderApi;
     private final PoCandidateQueryRepository queryRepository;
     private final ConfidenceScorer confidenceScorer;
 
@@ -55,10 +56,9 @@ public class CandidateFinder {
         String normalizedItemCode = normalizeUpper(criteria.itemCode());
 
         int limit = criteria.normalizedMaxResults();
-        // Lấy dư một phần để lọc requireGrn và xếp hạng lại theo ConfidenceScorer
         int fetchSize = Math.min(limit * 3, 300);
 
-        List<PoLineProjection> rawRows = queryRepository.searchOpenCandidates(
+        List<PoLineCandidateInfo> rawRows = purchaseOrderApi.searchOpenCandidates(
                 criteria.poIdReference(),
                 normalizedPoNumber,
                 criteria.invoiceLinePoLineIdHint(),
@@ -66,7 +66,7 @@ public class CandidateFinder {
                 normalizedItemCode,
                 criteria.orderDateFrom(),
                 criteria.orderDateTo(),
-                PageRequest.of(0, fetchSize)
+                fetchSize
         );
 
         if (rawRows.isEmpty()) {
@@ -74,11 +74,10 @@ public class CandidateFinder {
         }
 
         List<UUID> poLineIds = rawRows.stream()
-                .map(PoLineProjection::poLineId)
+                .map(PoLineCandidateInfo::poLineId)
                 .distinct()
                 .toList();
 
-        // Batch lấy toàn bộ dòng GRN theo danh sách poLineId (sắp xếp FIFO theo received_date ASC)
         List<GrnLineProjection> grnProjections = queryRepository.findGrnLinesByPoLineIds(poLineIds);
 
         List<UUID> grnLineIds = grnProjections.stream()
@@ -123,14 +122,13 @@ public class CandidateFinder {
         }
 
         List<PoLineCandidateResult> scoredCandidates = new ArrayList<>(rawRows.size());
-        for (PoLineProjection row : rawRows) {
+        for (PoLineCandidateInfo row : rawRows) {
             List<GrnLineAvailability> grnList = grnAvailabilityByPoLineId.getOrDefault(row.poLineId(), List.of());
 
             BigDecimal sumGrnRemaining = grnList.stream()
                     .map(GrnLineAvailability::remainingQty)
                     .reduce(ZERO_QTY, BigDecimal::add);
 
-            // Trừ thêm phần đã match trên PO line nhưng chưa gắn grn_line_id cụ thể (nếu có)
             BigDecimal unlinkedConsumed = unlinkedConsumedByPoLineId.getOrDefault(row.poLineId(), ZERO_QTY);
             BigDecimal effectiveRemainingGrnQty = sumGrnRemaining.subtract(unlinkedConsumed)
                     .max(ZERO_QTY)
@@ -184,7 +182,6 @@ public class CandidateFinder {
             ));
         }
 
-        // Xếp hạng ứng viên: Điểm tin cậy DESC -> Có sẵn GRN DESC -> Ngày PO cũ nhất ASC (FIFO)
         scoredCandidates.sort(
                 Comparator.comparing((PoLineCandidateResult c) -> c.confidence().overallScore()).reversed()
                         .thenComparing(c -> c.remainingGrnQty().signum() > 0, Comparator.reverseOrder())
@@ -201,7 +198,7 @@ public class CandidateFinder {
     private static UUID resolveEffectivePoIdReference(
             CandidateSearchCriteria criteria,
             String normalizedPoNumber,
-            PoLineProjection row
+            PoLineCandidateInfo row
     ) {
         if (criteria.poIdReference() != null) {
             return criteria.poIdReference();
@@ -231,7 +228,6 @@ public class CandidateFinder {
         if (requestedQty == null || availableQty == null || requestedQty.signum() <= 0) {
             return BigDecimal.ZERO;
         }
-        // Nếu lượng khả dụng >= lượng yêu cầu trên dòng hóa đơn -> không thiếu hụt (0% lệch)
         if (availableQty.compareTo(requestedQty) >= 0) {
             return BigDecimal.ZERO;
         }
