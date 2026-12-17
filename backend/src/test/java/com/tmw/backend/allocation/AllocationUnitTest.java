@@ -2,7 +2,7 @@ package com.tmw.backend.allocation;
 
 import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
+import com.tmw.backend.allocation.api.PoLineCapacity;
 import com.tmw.backend.allocation.listener.PurchaseOrderLineCreatedListener;
 import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.allocation.service.CapacityAllocationServiceImpl;

@@ -4,18 +4,16 @@ import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-
+import com.tmw.backend.allocation.api.PoLineCapacity;
+import com.tmw.backend.allocation.api.CapacityAllocationService;
+import com.tmw.backend.allocation.api.CapacitySnapshot;
 import com.tmw.backend.allocation.api.PoLineCapacityChanged;
-import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.purchaseorder.PoStatus;
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;
@@ -29,7 +27,7 @@ import lombok.extern.slf4j.Slf4j;
 public class PoStatusUpdater {
 
     private final PurchaseOrderRepository purchaseOrderRepository;
-    private final PoLineCapacityRepository capacityRepository;
+    private final CapacityAllocationService capacityAllocationService;
 
     @EventListener
     @Transactional(propagation = Propagation.MANDATORY)
@@ -57,8 +55,7 @@ public class PoStatusUpdater {
         }
 
         List<UUID> lineIds = lines.stream().map(PurchaseOrderLine::getId).toList();
-        Map<UUID, PoLineCapacity> capacityByLineId = capacityRepository.findAllByPoLineIdIn(lineIds).stream()
-                .collect(Collectors.toMap(PoLineCapacity::getPoLineId, Function.identity()));
+        Map<UUID, CapacitySnapshot> capacityByLineId = capacityAllocationService.getSnapshots(lineIds);
 
         PoStatus targetStatus = determineTargetStatus(lines, capacityByLineId);
         if (targetStatus != po.getStatus()) {
@@ -72,14 +69,14 @@ public class PoStatusUpdater {
 
     static PoStatus determineTargetStatus(
             List<PurchaseOrderLine> lines,
-            Map<UUID, PoLineCapacity> capacityByLineId
+            Map<UUID, CapacitySnapshot> capacityByLineId
     ) {
         boolean anyAllocated = false;
         boolean allFullyAllocated = true;
 
         for (PurchaseOrderLine line : lines) {
-            PoLineCapacity cap = capacityByLineId.get(line.getId());
-            BigDecimal allocatedQty = (cap != null) ? cap.getAllocatedQty() : BigDecimal.ZERO;
+            CapacitySnapshot cap = capacityByLineId.get(line.getId());
+            BigDecimal allocatedQty = (cap != null) ? cap.allocatedQty() : BigDecimal.ZERO;
             BigDecimal orderedQty = line.getOrderedQty();
 
             if (allocatedQty.compareTo(BigDecimal.ZERO) > 0) {

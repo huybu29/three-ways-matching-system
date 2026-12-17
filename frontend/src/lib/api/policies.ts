@@ -1,5 +1,5 @@
 import { apiClient, setResourceEtag } from './axiosClient';
-import { CursorResponse } from './types';
+import { CursorResponse, normalizeCursorResponse, unwrapEntity } from './types';
 
 export interface TolerancePolicyDto {
   id: string;
@@ -42,7 +42,7 @@ export async function listPolicies(params?: {
     '/api/tolerance-policies',
     { params }
   );
-  return data;
+  return normalizeCursorResponse<TolerancePolicyDto>(data);
 }
 
 export async function getPolicy(id: string): Promise<TolerancePolicyDto> {
@@ -53,14 +53,14 @@ export async function getPolicy(id: string): Promise<TolerancePolicyDto> {
   } else if (typeof response.data.version === 'number') {
     setResourceEtag(`/api/tolerance-policies/${id}`, `"${response.data.version}"`);
   }
-  return response.data;
+  return unwrapEntity<TolerancePolicyDto>(response.data);
 }
 
 export async function createPolicy(
   payload: TolerancePolicyPayload
 ): Promise<TolerancePolicyDto> {
   const { data } = await apiClient.post<TolerancePolicyDto>('/api/tolerance-policies', payload);
-  return data;
+  return unwrapEntity<TolerancePolicyDto>(data);
 }
 
 export async function updatePolicy(
@@ -71,5 +71,5 @@ export async function updatePolicy(
     `/api/tolerance-policies/${id}`,
     payload
   );
-  return data;
+  return unwrapEntity<TolerancePolicyDto>(data);
 }

@@ -30,8 +30,8 @@ import com.tmw.backend.goodsreceipt.entity.GoodsReceipt;
 import com.tmw.backend.goodsreceipt.entity.GoodsReceiptLine;
 import com.tmw.backend.goodsreceipt.repository.GoodsReceiptRepository;
 import com.tmw.backend.identity.api.AuthenticatedUser;
-import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
-import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderApi;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderLineInfo;
 
 import lombok.RequiredArgsConstructor;
 
@@ -42,7 +42,7 @@ public class GoodsReceiptService {
     private static final Sort ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
 
     private final GoodsReceiptRepository goodsReceiptRepository;
-    private final PurchaseOrderRepository purchaseOrderRepository;
+    private final PurchaseOrderApi purchaseOrderApi;
     private final CapacityAllocationService capacityAllocationService;
 
     @Transactional
@@ -56,7 +56,7 @@ public class GoodsReceiptService {
             );
         }
 
-        if (!purchaseOrderRepository.existsById(request.purchaseOrderId())) {
+        if (!purchaseOrderApi.existsById(request.purchaseOrderId())) {
             throw new BusinessException(
                     ErrorCode.RESOURCE_NOT_FOUND,
                     "Không tìm thấy đơn đặt hàng: " + request.purchaseOrderId()
@@ -67,10 +67,10 @@ public class GoodsReceiptService {
                 .map(GoodsReceiptLineRequest::poLineId)
                 .collect(Collectors.toSet());
 
-        Map<UUID, PurchaseOrderLine> poLinesById = purchaseOrderRepository
-                .findLinesWithPoByIds(requestedPoLineIds)
+        Map<UUID, PurchaseOrderLineInfo> poLinesById = purchaseOrderApi
+                .findLinesByIds(requestedPoLineIds)
                 .stream()
-                .collect(Collectors.toMap(PurchaseOrderLine::getId, Function.identity()));
+                .collect(Collectors.toMap(PurchaseOrderLineInfo::id, Function.identity()));
 
         GoodsReceipt grn = new GoodsReceipt(
                 normalizedGrnNumber,
@@ -81,7 +81,7 @@ public class GoodsReceiptService {
         );
 
         for (GoodsReceiptLineRequest lineReq : request.lines()) {
-            PurchaseOrderLine poLine = poLinesById.get(lineReq.poLineId());
+            PurchaseOrderLineInfo poLine = poLinesById.get(lineReq.poLineId());
             if (poLine == null) {
                 throw new BusinessException(
                         ErrorCode.RESOURCE_NOT_FOUND,
@@ -95,16 +95,16 @@ public class GoodsReceiptService {
                     lineReq.receivedQty(),
                     lineReq.notes()
             );
-            grn.addLine(grnLine, poLine.getPurchaseOrder().getId());
+            grn.addLine(grnLine, poLine.purchaseOrderId());
         }
 
         GoodsReceipt saved = goodsReceiptRepository.saveAndFlush(grn);
 
         // Cộng dồn received_qty và received_amount sang BE-3 trong cùng transaction
         for (GoodsReceiptLine savedLine : saved.getLines()) {
-            PurchaseOrderLine poLine = poLinesById.get(savedLine.getPoLineId());
+            PurchaseOrderLineInfo poLine = poLinesById.get(savedLine.getPoLineId());
             BigDecimal receivedAmount = savedLine.getReceivedQty()
-                    .multiply(poLine.getUnitPrice())
+                    .multiply(poLine.unitPrice())
                     .setScale(4, RoundingMode.HALF_UP);
             capacityAllocationService.addReceived(
                     savedLine.getPoLineId(),

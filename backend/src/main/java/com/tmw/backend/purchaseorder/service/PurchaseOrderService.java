@@ -4,56 +4,109 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.stream.Collectors;
 
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
+import com.tmw.backend.purchaseorder.api.PurchaseOrderApi;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderInfo;
 import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
-import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
-import com.tmw.backend.audit.aop.AuditSnapshotMapper;
 import com.tmw.backend.audit.api.AuditContextHolder;
+import com.tmw.backend.audit.api.AuditSnapshotProvider;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.common.pagination.CursorCodec;
 import com.tmw.backend.common.pagination.CursorResponse;
-import com.tmw.backend.masterdata.repository.SupplierRepository;
+import com.tmw.backend.masterdata.api.SupplierApi;
 import com.tmw.backend.purchaseorder.PoStatus;
 import com.tmw.backend.purchaseorder.api.PurchaseOrderLineCreated;
 import com.tmw.backend.purchaseorder.dto.CreatePurchaseOrderRequest;
 import com.tmw.backend.purchaseorder.dto.PurchaseOrderLineRequest;
 import com.tmw.backend.purchaseorder.dto.PurchaseOrderResponse;
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;
-
+import com.tmw.backend.purchaseorder.api.PurchaseOrderApi; 
+import com.tmw.backend.purchaseorder.api.PurchaseOrderLineInfo;
 import lombok.RequiredArgsConstructor;
-
+import java.util.Collection;
+import java.util.Optional;
+import java.time.LocalDate;
+import org.springframework.data.domain.PageRequest;
+import com.tmw.backend.purchaseorder.api.PoLineCandidateInfo;
 @Service
 @RequiredArgsConstructor
-public class PurchaseOrderService {
+public class PurchaseOrderService implements PurchaseOrderApi {
 
     private static final Sort ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
 
     private final PurchaseOrderRepository purchaseOrderRepository;
-    private final SupplierRepository supplierRepository;
-    private final PoLineCapacityRepository capacityRepository;
+    private final SupplierApi supplierApi;
     private final CapacityAllocationService capacityAllocationService;
     private final ApplicationEventPublisher eventPublisher;
-    private final AuditSnapshotMapper snapshotMapper;
+    private final AuditSnapshotProvider snapshotMapper;
 
     public record VersionedPoResponse(PurchaseOrderResponse body, Long version) {
         public UUID id() {
             return body != null ? body.id() : null;
         }
     }
-
+    @Override
+@Transactional(readOnly = true)
+public boolean existsById(UUID purchaseOrderId) {
+    return purchaseOrderRepository.existsById(purchaseOrderId);
+}
+@Override
+@Transactional(readOnly = true)
+public Optional<PurchaseOrderInfo> findById(UUID purchaseOrderId) {
+    return purchaseOrderRepository.findById(purchaseOrderId)
+            .map(po -> new PurchaseOrderInfo(
+                    po.getId(),
+                    po.getPoNumber(),
+                    po.getCurrency().name()
+            ));
+}
+@Override
+@Transactional(readOnly = true)
+public List<PurchaseOrderLineInfo> findLinesByIds(Collection<UUID> lineIds) {
+    if (lineIds == null || lineIds.isEmpty()) {
+        return List.of();
+    }
+    return purchaseOrderRepository.findLinesWithPoByIds(lineIds).stream()
+            .map(line -> new PurchaseOrderLineInfo(
+                    line.getId(),
+                    line.getPurchaseOrder().getId(),
+                    line.getUnitPrice()
+            ))
+            .toList();
+}
+@Override
+@Transactional(readOnly = true)
+public List<PoLineCandidateInfo> searchOpenCandidates(
+        UUID poIdRef,
+        String poNumberRef,
+        UUID poLineHint,
+        UUID supplierId,
+        String itemCode,
+        LocalDate orderDateFrom,
+        LocalDate orderDateTo,
+        int limit
+) {
+    return purchaseOrderRepository.searchOpenCandidates(
+            poIdRef,
+            poNumberRef,
+            poLineHint,
+            supplierId,
+            itemCode,
+            orderDateFrom,
+            orderDateTo,
+            PageRequest.of(0, limit)
+    );
+}
     @Transactional
     public PurchaseOrder createOrder(PurchaseOrder po) {
         PurchaseOrder savedPo = purchaseOrderRepository.saveAndFlush(po);
@@ -187,7 +240,7 @@ public class PurchaseOrderService {
             );
         }
 
-        if (!supplierRepository.existsById(request.supplierId())) {
+        if (!supplierApi.existsById(request.supplierId())) {
             throw new BusinessException(
                     ErrorCode.RESOURCE_NOT_FOUND,
                     "Không tìm thấy nhà cung cấp: " + request.supplierId()
@@ -248,7 +301,6 @@ public class PurchaseOrderService {
         if (lineIds.isEmpty()) {
             return Map.of();
         }
-        return capacityRepository.findAllByPoLineIdIn(lineIds).stream()
-                .collect(Collectors.toMap(PoLineCapacity::getPoLineId, PoLineCapacity::toSnapshot));
+        return capacityAllocationService.getSnapshots(lineIds);
     }
 }

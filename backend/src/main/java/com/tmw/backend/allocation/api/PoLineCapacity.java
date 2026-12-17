@@ -1,4 +1,4 @@
-package com.tmw.backend.purchaseorder.entity;
+package com.tmw.backend.allocation.api;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;

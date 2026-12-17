@@ -1,7 +1,7 @@
 package com.tmw.backend.posting.dto;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.tmw.backend.matching.dto.MatchProposalResponse;
+import com.tmw.backend.matching.api.MatchProposal;
 import com.tmw.backend.posting.entity.JournalEntry;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -17,7 +17,7 @@ import java.time.OffsetDateTime;
 public class PostingResultResponse {
 
     @JsonProperty("match")
-    private MatchProposalResponse match;
+    private MatchProposal match;
 
     @JsonProperty("journal_entry_id")
     private String journalEntryId;
@@ -28,7 +28,7 @@ public class PostingResultResponse {
     @JsonProperty("payment_instruction_id")
     private String paymentInstructionId;
 
-    public static PostingResultResponse of(JournalEntry entry, MatchProposalResponse match) {
+    public static PostingResultResponse of(JournalEntry entry, MatchProposal match) {
         if (entry == null) {
             return null;
         }

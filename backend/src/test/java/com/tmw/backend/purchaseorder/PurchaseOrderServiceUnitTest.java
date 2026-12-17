@@ -9,7 +9,7 @@ import com.tmw.backend.purchaseorder.api.PurchaseOrderLineCreated;
 import com.tmw.backend.purchaseorder.dto.CreatePurchaseOrderRequest;
 import com.tmw.backend.purchaseorder.dto.PurchaseOrderLineRequest;
 import com.tmw.backend.purchaseorder.dto.PurchaseOrderResponse;
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
+import com.tmw.backend.allocation.api.PoLineCapacity;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;

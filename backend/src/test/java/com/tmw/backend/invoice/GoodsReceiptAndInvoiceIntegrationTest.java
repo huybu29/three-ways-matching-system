@@ -2,6 +2,7 @@ package com.tmw.backend.invoice;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -145,7 +146,8 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                 .isEqualByComparingTo("0.0000");
 
         // 2. Tạo GRN hợp lệ cho PO 1 (nhận 30/100) -> cộng dồn received_qty = 30
-        String grnNumber = "GRN-OK-" + UUID.randomUUID().toString().substring(0, 6);
+        String grnNumber = ("GRN-OK-" + UUID.randomUUID().toString().substring(0, 6))
+                .toUpperCase(Locale.ROOT);
         String validGrnPayload = """
                 {
                   "grn_number": "%s",
