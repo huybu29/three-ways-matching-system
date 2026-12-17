@@ -14,6 +14,9 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -107,5 +110,18 @@ class MatchStateMachineMatrixUnitTest {
             case REJECTED -> stateMachine.reject(match, UUID.randomUUID(), "Từ chối đề xuất");
             case CANCELLED -> stateMachine.cancel(match, UUID.randomUUID(), "Hủy lượt đối chiếu");
         };
+    }
+
+    @Test
+    void shouldStampApprovedAtAndPostedAtFromClock() {
+        Instant fixed = Instant.parse("2026-11-27T03:15:00Z");
+        MatchStateMachine fixedClockMachine = new MatchStateMachine(Clock.fixed(fixed, ZoneOffset.UTC));
+        Match match = new Match(UUID.randomUUID(), MatchSource.AUTO, null, new BigDecimal("0.9500"), UUID.randomUUID());
+
+        fixedClockMachine.approve(match, UUID.randomUUID(), null);
+        fixedClockMachine.post(match, UUID.randomUUID());
+
+        assertThat(match.getApprovedAt()).isEqualTo(fixed);
+        assertThat(match.getPostedAt()).isEqualTo(fixed);
     }
 }

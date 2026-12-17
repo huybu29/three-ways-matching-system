@@ -1,11 +1,17 @@
 package com.tmw.backend.goodsreceipt.entity;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.UUID;
+
 import com.tmw.backend.common.entity.BaseEntity;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
+import jakarta.persistence.Index;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
@@ -14,17 +20,19 @@ import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.UUID;
-
 @Entity
-@Table(name = "goods_receipt_line", uniqueConstraints = {
-        @UniqueConstraint(
-                name = "uk_goods_receipt_line_grn_po_line",
-                columnNames = {"goods_receipt_id", "po_line_id"}
-        )
-})
+@Table(
+        name = "goods_receipt_line",
+        uniqueConstraints = {
+                @UniqueConstraint(
+                        name = "uk_goods_receipt_line_grn_po_line",
+                        columnNames = {"goods_receipt_id", "po_line_id"}
+                )
+        },
+        indexes = {
+                @Index(name = "idx_goods_receipt_line_po_line_id", columnList = "po_line_id")
+        }
+)
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class GoodsReceiptLine extends BaseEntity {

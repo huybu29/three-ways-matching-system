@@ -159,7 +159,8 @@ class VarianceCalculatorUnitTest {
                 Arguments.of("Giá PO âm", "10", "10", "1000", "-0.01", CurrencyCode.VND, CurrencyCode.VND),
                 Arguments.of("Số lượng hóa đơn bằng 0", "0", "10", "1000", "1000", CurrencyCode.VND, CurrencyCode.VND),
                 Arguments.of("Số lượng hóa đơn âm", "-5", "10", "1000", "1000", CurrencyCode.VND, CurrencyCode.VND),
-                Arguments.of("Số lượng tham chiếu bằng 0", "10", "0", "1000", "1000", CurrencyCode.VND, CurrencyCode.VND),
+                Arguments.of("Số lượng tham chiếu âm", "10", "-1", "1000", "1000", CurrencyCode.VND, CurrencyCode.VND),
+                Arguments.of("Thiếu số lượng tham chiếu (null)", "10", null, "1000", "1000", CurrencyCode.VND, CurrencyCode.VND),
                 Arguments.of("Thiếu giá hóa đơn (null)", "10", "10", null, "1000", CurrencyCode.VND, CurrencyCode.VND),
                 Arguments.of("Lệch loại tiền tệ VND vs USD", "10", "10", "1000", "1000", CurrencyCode.VND, CurrencyCode.USD)
         );
@@ -185,5 +186,34 @@ class VarianceCalculatorUnitTest {
                 poCurrency
         )).isInstanceOfSatisfying(BusinessException.class, ex ->
                 assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.VALIDATION_ERROR));
+    }
+
+    @Test
+    void shouldNotFailWhenReferenceQtyIsZeroAndFlagMissingReference() {
+        // Chưa có GRN (3-way) -> referenceQty = 0: không ném lỗi, để engine sinh MISSING_GRN cho dòng này
+        VarianceResult result = calculator.calculate(
+                new BigDecimal("10"), BigDecimal.ZERO,
+                new BigDecimal("1000"), new BigDecimal("1000"),
+                CurrencyCode.VND, CurrencyCode.VND
+        );
+
+        assertThat(result.missingReferenceQty()).isTrue();
+        assertThat(result.qtyVariance()).isEqualByComparingTo("10.0000");
+        assertThat(result.qtyVariancePct()).isNull();
+        assertThat(result.amountVariance()).isEqualByComparingTo("10000.0000");
+
+        ToleranceThreshold generous = new ToleranceThreshold(
+                new BigDecimal("100"), new BigDecimal("100"), null, true);
+        assertThat(calculator.isWithinTolerance(result, generous)).isFalse();
+    }
+
+    @Test
+    void shouldNotFlagMissingReferenceForNormalLines() {
+        VarianceResult result = calculator.calculate(
+                new BigDecimal("10"), new BigDecimal("10"),
+                new BigDecimal("1000"), new BigDecimal("1000"),
+                CurrencyCode.VND, CurrencyCode.VND
+        );
+        assertThat(result.missingReferenceQty()).isFalse();
     }
 }

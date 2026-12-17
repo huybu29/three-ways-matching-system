@@ -1,21 +1,36 @@
 package com.tmw.backend.purchaseorder.entity;
 
-import com.tmw.backend.common.entity.BaseEntity;
-import com.tmw.backend.common.error.BusinessException;
-import com.tmw.backend.common.error.ErrorCode;
-import jakarta.persistence.*;
-import lombok.AccessLevel;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
-
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Locale;
 
+import com.tmw.backend.common.entity.BaseEntity;
+import com.tmw.backend.common.error.BusinessException;
+import com.tmw.backend.common.error.ErrorCode;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.Index;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
 @Entity
-@Table(name = "po_line", uniqueConstraints = {
-        @UniqueConstraint(name = "uk_po_line_po_id_line_no", columnNames = {"purchase_order_id", "line_no"})
-})
+@Table(
+        name = "po_line",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_po_line_po_id_line_no", columnNames = {"purchase_order_id", "line_no"})
+        },
+        indexes = {
+                @Index(name = "idx_po_line_item_code_po_id", columnList = "item_code, purchase_order_id"),
+                @Index(name = "idx_po_line_po_id", columnList = "purchase_order_id")
+        }
+)
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class PurchaseOrderLine extends BaseEntity {

@@ -1,15 +1,5 @@
 package com.tmw.backend.purchaseorder.entity;
 
-import com.tmw.backend.common.entity.BaseEntity;
-import com.tmw.backend.common.error.BusinessException;
-import com.tmw.backend.common.error.ErrorCode;
-import com.tmw.backend.purchaseorder.CurrencyCode;
-import com.tmw.backend.purchaseorder.PoStatus;
-import jakarta.persistence.*;
-import lombok.AccessLevel;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
-
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -19,10 +9,38 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
+import com.tmw.backend.common.entity.BaseEntity;
+import com.tmw.backend.common.error.BusinessException;
+import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.purchaseorder.CurrencyCode;
+import com.tmw.backend.purchaseorder.PoStatus;
+
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Index;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import jakarta.persistence.Version;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
 @Entity
-@Table(name = "purchase_order", uniqueConstraints = {
-        @UniqueConstraint(name = "uk_purchase_order_po_number", columnNames = "po_number")
-})
+@Table(
+        name = "purchase_order",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_purchase_order_po_number", columnNames = "po_number")
+        },
+        indexes = {
+                @Index(name = "idx_purchase_order_supplier_status", columnList = "supplier_id, status"),
+                @Index(name = "idx_purchase_order_supplier_order_date", columnList = "supplier_id, order_date, status"),
+                @Index(name = "idx_purchase_order_status_created_at", columnList = "status, created_at, id")
+        }
+)
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class PurchaseOrder extends BaseEntity {

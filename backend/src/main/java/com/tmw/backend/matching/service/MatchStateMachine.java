@@ -6,11 +6,30 @@ import com.tmw.backend.matching.api.MatchStatus;
 import com.tmw.backend.matching.entity.Match;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.util.Set;
 import java.util.UUID;
 
+/**
+ * Ma trận chuyển trạng thái của Match (PROPOSED → APPROVED → POSTED; REJECTED/CANCELLED).
+ *
+ * <p>TODO(BE-5 ↔ BE-6): theo mục 1.5 bản phân công v2, state machine của Match thuộc BE-6.
+ * Lớp này tạm đặt ở matching/service cho đến khi hai bên chốt người giữ; khi chuyển thì
+ * chỉ cần dời file, entity Match không phụ thuộc ngược vào lớp này.</p>
+ */
 @Component
 public class MatchStateMachine {
+
+    private final Clock clock;
+
+    public MatchStateMachine() {
+        this(Clock.systemUTC());
+    }
+
+    /** Cho unit test cố định thời gian approved_at / posted_at. */
+    public MatchStateMachine(Clock clock) {
+        this.clock = clock;
+    }
 
     public Match transition(Match match, MatchStatus targetStatus, UUID actorId, String reason) {
         if (match == null) {
@@ -47,7 +66,7 @@ public class MatchStateMachine {
 
         validateGuards(targetStatus, actorId, reason);
 
-        match.applyTransition(targetStatus, actorId, reason);
+        match.applyTransition(targetStatus, actorId, reason, clock.instant());
         return match;
     }
 

@@ -1,13 +1,5 @@
 package com.tmw.backend.goodsreceipt.entity;
 
-import com.tmw.backend.common.entity.BaseEntity;
-import com.tmw.backend.common.error.BusinessException;
-import com.tmw.backend.common.error.ErrorCode;
-import jakarta.persistence.*;
-import lombok.AccessLevel;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
-
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -15,10 +7,32 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
+import com.tmw.backend.common.entity.BaseEntity;
+import com.tmw.backend.common.error.BusinessException;
+import com.tmw.backend.common.error.ErrorCode;
+
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Index;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import jakarta.persistence.Version;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+
 @Entity
-@Table(name = "goods_receipt", uniqueConstraints = {
-        @UniqueConstraint(name = "uk_goods_receipt_grn_number", columnNames = "grn_number")
-})
+@Table(
+        name = "goods_receipt",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_goods_receipt_grn_number", columnNames = "grn_number")
+        },
+        indexes = {
+                @Index(name = "idx_goods_receipt_po_id_received_date", columnList = "purchase_order_id, received_date")
+        }
+)
 @Getter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class GoodsReceipt extends BaseEntity {

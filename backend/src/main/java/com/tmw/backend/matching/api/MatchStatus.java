@@ -35,7 +35,4 @@ public enum MatchStatus {
     public boolean requiresReason() {
         return this == REJECTED || this == CANCELLED;
     }
-    public Set<MatchStatus> allowedNext() {
-    return allowedNextStates();
-}
 }

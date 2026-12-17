@@ -1,9 +1,14 @@
 package com.tmw.backend.purchaseorder.entity;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.UUID;
+
 import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.Id;
@@ -12,10 +17,6 @@ import jakarta.persistence.Version;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.UUID;
 
 @Entity
 @Table(name = "po_line_capacity")
@@ -97,10 +98,19 @@ public class PoLineCapacity {
     }
 
     public void reserve(BigDecimal qty, BigDecimal amount) {
+        reserve(qty, amount, false);
+    }
+
+    public void reserve(BigDecimal qty, BigDecimal amount, boolean requireGrn) {
         BigDecimal normQty = normalizePositive(qty, "qty");
         BigDecimal normAmount = normalizeNonNegative(amount, "amount");
 
-        if (getRemainingQty().compareTo(normQty) < 0 || getRemainingAmount().compareTo(normAmount) < 0) {
+        boolean exceedsOrdered = getRemainingQty().compareTo(normQty) < 0
+                || getRemainingAmount().compareTo(normAmount) < 0;
+        boolean exceedsReceived = requireGrn
+                && this.allocatedQty.add(this.reservedQty).add(normQty).compareTo(this.receivedQty) > 0;
+
+        if (exceedsOrdered || exceedsReceived) {
             throw new AllocationCapacityExceededException(toSnapshot(), normQty, normAmount);
         }
 
@@ -108,7 +118,6 @@ public class PoLineCapacity {
         this.reservedAmount = this.reservedAmount.add(normAmount);
         assertInvariant();
     }
-
     public void confirm(BigDecimal qty, BigDecimal amount) {
         BigDecimal normQty = normalizePositive(qty, "qty");
         BigDecimal normAmount = normalizeNonNegative(amount, "amount");

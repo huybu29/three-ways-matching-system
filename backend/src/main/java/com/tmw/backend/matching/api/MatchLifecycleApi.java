@@ -9,6 +9,8 @@ public interface MatchLifecycleApi {
 
     Optional<MatchProposal> findActiveMatchByInvoiceId(UUID invoiceId);
 
+    MatchProposal markProposed(UUID matchId);
+
     MatchProposal markApproved(UUID matchId, UUID approverId, String reason);
 
     MatchProposal markPosted(UUID matchId, UUID posterId);

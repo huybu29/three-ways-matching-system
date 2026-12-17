@@ -9,6 +9,7 @@ import com.tmw.backend.matching.api.MatchStatus;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -25,7 +26,10 @@ public record MatchProposalResponse(
         String summaryReason,
         UUID proposedBy,
         UUID approvedBy,
+        Instant approvedAt,
         UUID postedBy,
+        Instant postedAt,
+        String rejectReason,
         int lineCount,
         int exceptionLineCount,
         BigDecimal totalMatchedAmount,
@@ -66,7 +70,10 @@ public record MatchProposalResponse(
                 proposal.summaryReason(),
                 proposal.proposedBy(),
                 proposal.approvedBy(),
+                proposal.approvedAt(),
                 proposal.postedBy(),
+                proposal.postedAt(),
+                proposal.rejectReason(),
                 lineResponses.size(),
                 exceptionCount,
                 totalAmount,
