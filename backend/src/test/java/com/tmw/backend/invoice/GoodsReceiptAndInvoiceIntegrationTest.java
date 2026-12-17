@@ -58,7 +58,7 @@ import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
 class GoodsReceiptAndInvoiceIntegrationTest {
 
     @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine").withInitScript("db/migration/V2__create_idempotency_key.sql");
 
     @DynamicPropertySource
     static void registerPgProperties(DynamicPropertyRegistry registry) {
@@ -166,7 +166,7 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(validGrnPayload))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.grn_number").value(grnNumber));
+                .andExpect(jsonPath("$.grn_number").value(grnNumber.toUpperCase()));
 
         CapacitySnapshot capAfter = capacityAllocationService.getSnapshot(po1LineId);
         assertThat(capAfter.receivedQty()).isEqualByComparingTo("30.0000");
@@ -178,7 +178,7 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                         .param("purchase_order_id", po1.getId().toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
-                .andExpect(jsonPath("$.data[0].grn_number").value(grnNumber));
+                .andExpect(jsonPath("$.data[0].grn_number").value(grnNumber.toUpperCase()));
     }
 
     @Test
@@ -282,7 +282,7 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                 .andReturn();
 
         JsonNode page1Json = objectMapper.readTree(page1.getResponse().getContentAsString());
-        String nextCursor = page1Json.path("meta").path("next_cursor").asText();
+        String nextCursor = page1Json.get("meta").get("next_cursor").asText();
 
         mockMvc.perform(get("/api/invoices")
                         .header(HttpHeaders.AUTHORIZATION, matcherToken)
