@@ -1,4 +1,4 @@
-package com.tmw.backend.masterdata.service;
+package com.tmw.backend.masterdata.api;
 
 import java.util.UUID;
 
