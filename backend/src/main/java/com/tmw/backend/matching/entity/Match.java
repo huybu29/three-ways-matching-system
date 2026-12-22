@@ -1,4 +1,11 @@
 package com.tmw.backend.matching.entity;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 
 import com.tmw.backend.common.entity.BaseEntity;
 import com.tmw.backend.common.error.BusinessException;
@@ -7,18 +14,18 @@ import com.tmw.backend.matching.api.AllocationState;
 import com.tmw.backend.matching.api.MatchProposal;
 import com.tmw.backend.matching.api.MatchSource;
 import com.tmw.backend.matching.api.MatchStatus;
-import jakarta.persistence.*;
+
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.UUID;
-
 @Entity
 @Table(name = "match")
 @Getter
@@ -102,17 +109,17 @@ public class Match extends BaseEntity {
         boolean duplicatePair = lines.stream().anyMatch(existing ->
                 existing.getInvoiceLineId().equals(line.getInvoiceLineId())
                         && existing.getPoLineId().equals(line.getPoLineId())
+                        && Objects.equals(existing.getGrnLineId(), line.getGrnLineId())
         );
         if (duplicatePair) {
             throw new BusinessException(
                     ErrorCode.DUPLICATE_RESOURCE,
                     String.format(
-                            "Trùng cặp dòng đối chiếu (invoice_line_id=%s, po_line_id=%s)",
-                            line.getInvoiceLineId(), line.getPoLineId()
+                            "Trùng cặp dòng đối chiếu (invoice_line_id=%s, po_line_id=%s, grn_line_id=%s)",
+                            line.getInvoiceLineId(), line.getPoLineId(), line.getGrnLineId()
                     )
             );
         }
-
         lines.add(line);
         line.attachTo(this, lines.size());
         recalculateSummary();
@@ -123,7 +130,10 @@ public class Match extends BaseEntity {
         this.hasVarianceException = lines.stream()
                 .anyMatch(l -> Boolean.FALSE.equals(l.getWithinTolerance()));
     }
-
+    public void assignTolerancePolicy(UUID tolerancePolicyId) {
+        assertMutable();
+        this.tolerancePolicyId = tolerancePolicyId;
+    }    
     public void markReserved() {
         assertMutable();
         if (this.allocationState != AllocationState.NONE) {
@@ -242,4 +252,5 @@ public class Match extends BaseEntity {
         }
         return score.setScale(4, RoundingMode.HALF_UP);
     }
+
 }

@@ -1,12 +1,11 @@
 package com.tmw.backend.audit.aop;
 
-import com.tmw.backend.audit.api.AuditContext;
-import com.tmw.backend.audit.api.AuditContextHolder;
-import com.tmw.backend.audit.api.AuditLogCapturedEvent;
-import com.tmw.backend.audit.api.Audited;
-import com.tmw.backend.common.error.BusinessException;
-import com.tmw.backend.common.error.ErrorCode;
-import lombok.RequiredArgsConstructor;
+import java.lang.reflect.Method;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
@@ -21,12 +20,17 @@ import org.springframework.expression.ExpressionParser;
 import org.springframework.expression.spel.standard.SpelExpressionParser;
 import org.springframework.stereotype.Component;
 
-import java.lang.reflect.Method;
-import java.time.Instant;
-import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
+import com.tmw.backend.audit.api.AuditContext;
+import com.tmw.backend.audit.api.AuditContextHolder;
+import com.tmw.backend.audit.api.AuditLogCapturedEvent;
+import com.tmw.backend.audit.api.Audited;
+import com.tmw.backend.common.error.BusinessException;
+import com.tmw.backend.common.error.ErrorCode;
 
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+
+@Slf4j
 @Aspect
 @Component
 @Order(Ordered.LOWEST_PRECEDENCE - 10)
@@ -41,7 +45,7 @@ public class AuditAspect {
 
     @Around("@annotation(audited)")
     public Object aroundAuditedMethod(ProceedingJoinPoint joinPoint, Audited audited) throws Throwable {
-        System.out.println("AUDIT ASPECT TRIGGERED: " + joinPoint.getSignature().toShortString());
+        log.debug("Audit aspect triggered: {}", joinPoint.getSignature().toShortString());
 
         MethodSignature signature = (MethodSignature) joinPoint.getSignature();
         Method method = signature.getMethod();
@@ -54,13 +58,18 @@ public class AuditAspect {
 
         Map<String, Object> beforeData = captureBeforeState(audited, evalContext);
 
+        Map<String, Object> outerManualBefore = AuditContextHolder.consumeManualBeforeSnapshot();
         Object result;
         Map<String, Object> manualBefore = null;
         try {
             result = joinPoint.proceed();
             manualBefore = AuditContextHolder.consumeManualBeforeSnapshot();
         } finally {
-            AuditContextHolder.consumeManualBeforeSnapshot();
+            if (outerManualBefore != null) {
+                AuditContextHolder.setManualBeforeSnapshot(outerManualBefore);
+            } else {
+                AuditContextHolder.consumeManualBeforeSnapshot();
+            }
         }
 
         if (manualBefore != null) {
@@ -73,8 +82,6 @@ public class AuditAspect {
         Map<String, Object> afterData = isHardDeleteAction(audited.action())
                 ? null
                 : snapshotMapper.toSnapshotMap(result);
-
-
 
         AuditContext ctx = AuditContextHolder.getContextOrFallback();
         eventPublisher.publishEvent(new AuditLogCapturedEvent(

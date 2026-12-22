@@ -1,4 +1,11 @@
-export type UserRole = 'ADMIN' | 'MATCHER' | 'APPROVER' | 'POSTER' | 'AUDITOR';
+export type UserRole =
+  | 'ADMIN'
+  | 'BUYER'
+  | 'ACCOUNTANT'
+  | 'MATCHER'
+  | 'APPROVER'
+  | 'POSTER'
+  | 'AUDITOR';
 
 export interface AuthUser {
   id: string;
@@ -24,12 +31,59 @@ export interface CursorResponse<T> {
   has_more: boolean;
 }
 
+export interface ProblemFieldError {
+  field: string;
+  message: string;
+}
+
+export interface CapacitySnapshotDetail {
+  po_line_id: string;
+  ordered_qty: string;
+  allocated_qty: string;
+  reserved_qty: string;
+  received_qty: string;
+  remaining_qty: string;
+  ordered_amount: string;
+  allocated_amount: string;
+  reserved_amount: string;
+  received_amount: string;
+  remaining_amount: string;
+}
+
 export interface ProblemDetailError {
   status: number;
   code: string;
   title: string;
   detail: string;
+  traceId?: string;
+  errors?: ProblemFieldError[];
+  capacity?: CapacitySnapshotDetail;
   retryAfterSeconds?: number;
+}
+
+export function normalizeCapacitySnapshotDetail(raw: unknown): CapacitySnapshotDetail | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const c = raw as Record<string, unknown>;
+  const pick = (snake: string, camel: string, fallback = '0'): string => {
+    const val = c[snake] ?? c[camel];
+    return val !== undefined && val !== null ? String(val) : fallback;
+  };
+  const poLineId = pick('po_line_id', 'poLineId', '');
+  if (!poLineId) return undefined;
+
+  return {
+    po_line_id: poLineId,
+    ordered_qty: pick('ordered_qty', 'orderedQty'),
+    allocated_qty: pick('allocated_qty', 'allocatedQty'),
+    reserved_qty: pick('reserved_qty', 'reservedQty'),
+    received_qty: pick('received_qty', 'receivedQty'),
+    remaining_qty: pick('remaining_qty', 'remainingQty'),
+    ordered_amount: pick('ordered_amount', 'orderedAmount'),
+    allocated_amount: pick('allocated_amount', 'allocatedAmount'),
+    reserved_amount: pick('reserved_amount', 'reservedAmount'),
+    received_amount: pick('received_amount', 'receivedAmount'),
+    remaining_amount: pick('remaining_amount', 'remainingAmount'),
+  };
 }
 
 export function isProblemDetailError(error: unknown): error is ProblemDetailError {

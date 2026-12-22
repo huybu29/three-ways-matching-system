@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "gen:api": "openapi-typescript ../docs/openapi.yaml -o src/lib/api/schema.d.ts",
     "gen:api:live": "openapi-typescript http://localhost:8080/v3/api-docs -o src/lib/api/schema.d.ts"
   },
@@ -16,6 +16,8 @@
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.3",
     "msw": "^3.0.9",
     "openapi-typescript": "^7.13.0",
     "postcss": "^8.5.34",

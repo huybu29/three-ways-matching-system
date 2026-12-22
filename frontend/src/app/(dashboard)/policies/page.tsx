@@ -59,9 +59,28 @@ export default function TolerancePoliciesPage() {
   }, [activeOnly]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
-
+    let cancelled = false;
+    Promise.all([
+      listPolicies({ active: activeOnly, limit: 50 }),
+      listSuppliers({ limit: 100 }),
+    ])
+      .then(([policyRes, supplierRes]) => {
+        if (cancelled) return;
+        setPolicies(policyRes.items);
+        setSuppliers(supplierRes.items);
+      })
+      .catch((err) => {
+        if (!cancelled && isProblemDetailError(err)) {
+          setPageError(err);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeOnly]);
   function openCreateModal() {
     setEditingPolicy(null);
     setName('');
@@ -156,6 +175,8 @@ export default function TolerancePoliciesPage() {
             value={activeOnly === undefined ? 'all' : activeOnly ? 'active' : 'inactive'}
             onChange={(e) => {
               const val = e.target.value;
+              setLoading(true);
+              setPageError(null);
               setActiveOnly(val === 'all' ? undefined : val === 'active');
             }}
             className="rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200 outline-none"

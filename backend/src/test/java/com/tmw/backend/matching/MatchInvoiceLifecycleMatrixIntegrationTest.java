@@ -259,10 +259,11 @@ class MatchInvoiceLifecycleMatrixIntegrationTest {
 
     private TestFixture createProposedFixture(String tag) {
         String suffix = tag + "-" + UUID.randomUUID().toString().substring(0, 6);
+        String taxCode = String.format("010%07d", Math.floorMod(suffix.hashCode(), 10_000_000));
         Supplier supplier = supplierRepository.save(new Supplier(
                 "SUP-" + suffix,
                 "NCC " + suffix,
-                "010" + Math.abs(suffix.hashCode() % 1_000_0000),
+                taxCode,
                 "TP. HCM"
         ));
 

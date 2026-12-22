@@ -1,18 +1,15 @@
 package com.tmw.backend.masterdata.service;
 
-import com.tmw.backend.masterdata.api.TaxFinding;
-import com.tmw.backend.masterdata.api.TaxFinding.TaxFindingType;
-import org.springframework.stereotype.Component;
-
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-/**
- * Đối chiếu thuế: MST nhà cung cấp (master data) so với MST trên hóa đơn,
- * và thuế suất VAT dòng hóa đơn so với dòng PO. Thuần logic, không truy cập DB.
- */
+import org.springframework.stereotype.Component;
+
+import com.tmw.backend.masterdata.api.TaxFinding;
+import com.tmw.backend.masterdata.api.TaxFinding.TaxFindingType;
+
 @Component
 public class TaxCrossChecker {
 
@@ -32,6 +29,12 @@ public class TaxCrossChecker {
                     "MST trên hóa đơn không khớp MST nhà cung cấp"));
         }
 
+        findings.addAll(checkVatRates(lines));
+        return findings;
+    }
+
+    public List<TaxFinding> checkVatRates(List<VatLine> lines) {
+        List<TaxFinding> findings = new ArrayList<>();
         if (lines != null) {
             for (VatLine line : lines) {
                 if (line.invoiceVatRate() == null || line.poVatRate() == null

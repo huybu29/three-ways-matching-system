@@ -1,16 +1,5 @@
 package com.tmw.backend.invoice.entity;
 
-import com.tmw.backend.common.entity.BaseEntity;
-import com.tmw.backend.common.enums.CurrencyCode;
-import com.tmw.backend.common.error.BusinessException;
-import com.tmw.backend.invoice.api.InvoiceStatus;
-import com.tmw.backend.common.error.ErrorCode;
-import jakarta.persistence.*;
-import lombok.AccessLevel;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
-import lombok.Setter;
-
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -20,6 +9,25 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 
+import com.tmw.backend.common.entity.BaseEntity;
+import com.tmw.backend.common.enums.CurrencyCode;
+import com.tmw.backend.common.error.BusinessException;
+import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.invoice.api.InvoiceStatus;
+
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+import lombok.AccessLevel;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+
 @Entity
 @Table(name = "invoice")
 @Getter
@@ -28,6 +36,9 @@ public class Invoice extends BaseEntity {
 
     @Column(name = "supplier_id", nullable = false)
     private UUID supplierId;
+
+    @Column(name = "supplier_tax_code", length = 30)
+    private String supplierTaxCode;
 
     @Column(name = "purchase_order_id")
     private UUID purchaseOrderId;
@@ -112,6 +123,12 @@ public class Invoice extends BaseEntity {
         this.createdBy = createdBy;
     }
 
+    public void assignSupplierTaxCode(String supplierTaxCode) {
+        this.supplierTaxCode = (supplierTaxCode == null || supplierTaxCode.isBlank())
+                ? null
+                : supplierTaxCode.trim();
+    }
+
     public List<InvoiceLine> getLines() {
         return Collections.unmodifiableList(lines);
     }
@@ -153,9 +170,6 @@ public class Invoice extends BaseEntity {
         this.total = this.subtotal.add(this.vatAmount).setScale(4, RoundingMode.HALF_UP);
     }
 
-    /**
-     * Chỉ được gọi thông qua InvoiceStateMachine để đảm bảo tuân thủ ma trận chuyển trạng thái.
-     */
     public void applyTransition(InvoiceStatus nextStatus, String reason) {
         if (nextStatus == null) {
             throw new BusinessException(ErrorCode.INVALID_STATE_TRANSITION, "Trạng thái đích không được null");

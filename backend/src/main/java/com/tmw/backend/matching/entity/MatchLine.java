@@ -33,8 +33,8 @@ import lombok.NoArgsConstructor;
         name = "match_line",
         uniqueConstraints = {
                 @UniqueConstraint(
-                        name = "uk_match_line_match_inv_line_po_line",
-                        columnNames = {"match_id", "invoice_line_id", "po_line_id"}
+                        name = "uk_match_line_match_inv_line_po_line_grn_line",
+                        columnNames = {"match_id", "invoice_line_id", "po_line_id", "grn_line_id"}
                 )
         },
         indexes = {

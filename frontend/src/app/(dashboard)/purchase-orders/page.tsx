@@ -71,8 +71,30 @@ export default function PurchaseOrdersPage() {
   }, [statusFilter, poSearch]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let cancelled = false;
+    Promise.all([
+      listPurchaseOrders({
+        status: statusFilter || undefined,
+        po_number: poSearch.trim() || undefined,
+        limit: 30,
+      }),
+      listSuppliers({ limit: 100 }),
+    ])
+      .then(([poRes, supRes]) => {
+        if (cancelled) return;
+        setOrders(poRes.items);
+        setSuppliers(supRes.items);
+      })
+      .catch((err) => {
+        if (!cancelled && isProblemDetailError(err)) setPageError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [statusFilter, poSearch]);
 
   async function toggleExpand(poId: string) {
     if (expandedId === poId) {
@@ -167,13 +189,21 @@ export default function PurchaseOrdersPage() {
         <input
           type="text"
           value={poSearch}
-          onChange={(e) => setPoSearch(e.target.value)}
+          onChange={(e) => {
+            setLoading(true);
+            setPageError(null);
+            setPoSearch(e.target.value);
+          }}
           placeholder="Tìm theo số PO..."
           className="min-w-[220px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
         />
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as PoStatus | '')}
+          onChange={(e) => {
+            setLoading(true);
+            setPageError(null);
+            setStatusFilter(e.target.value as PoStatus | '');
+          }}
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 outline-none"
         >
           <option value="">Tất cả trạng thái</option>

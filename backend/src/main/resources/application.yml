@@ -6,40 +6,44 @@ spring:
     driver-class-name: org.postgresql.Driver
     hikari:
       pool-name: TmwHikariPool
-      maximum-pool-size: ${DB_POOL_MAX_SIZE:25}
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:20}
       minimum-idle: ${DB_POOL_MIN_IDLE:10}
-      connection-timeout: 5000
+      connection-timeout: ${DB_CONN_TIMEOUT_MS:5000}
       idle-timeout: 300000
-      max-lifetime: 1800000
+      keepalive-time: 120000
+      max-lifetime: 1500000
       leak-detection-threshold: 10000
-      connection-init-sql: "SET lock_timeout = '3000ms'; SET statement_timeout = '10000ms'"
+      data-source-properties:
+        ApplicationName: tmw-backend
+        options: "-c lock_timeout=${DB_LOCK_TIMEOUT_MS:3000} -c statement_timeout=${DB_STATEMENT_TIMEOUT_MS:10000} -c idle_in_transaction_session_timeout=15000"
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    open-in-view: false
+    show-sql: ${JPA_SHOW_SQL:false}
     properties:
       hibernate:
-        format_sql: true
+        format_sql: ${JPA_FORMAT_SQL:false}
         jdbc:
           time_zone: UTC
-  
   flyway:
     enabled: true
-    locations: classpath:db/migration        
+    locations: classpath:db/migration
   data:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:twm_redis_2026}
-  tmw:
-    matching:
-      confidence:
-        weights:
-          po-reference: 0.2500
-          supplier: 0.2500
-          item-code: 0.2000
-          price: 0.1500
-          quantity: 0.1500
+
+tmw:
+  matching:
+    confidence:
+      weights:
+        po-reference: 0.2500
+        supplier: 0.2500
+        item-code: 0.2000
+        price: 0.1500
+        quantity: 0.1500
 
 management:
   endpoints:
@@ -49,6 +53,15 @@ management:
   metrics:
     tags:
       application: three-ways-matching-backend
+    distribution:
+      percentiles:
+        http.server.requests: 0.5,0.95,0.99
+        tmw.allocation.reserve.duration: 0.5,0.95,0.99
+  allocation:
+    lock-timeout-ms: ${ALLOCATION_LOCK_TIMEOUT_MS:3000}
+    reconciliation:
+      enabled: ${ALLOCATION_RECONCILIATION_ENABLED:true}
+      cron: "${ALLOCATION_RECONCILIATION_CRON:0 0/15 * * * *}"
 
 app:
   jwt:

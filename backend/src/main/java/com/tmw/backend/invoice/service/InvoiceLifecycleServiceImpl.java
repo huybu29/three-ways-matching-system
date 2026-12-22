@@ -1,5 +1,22 @@
 package com.tmw.backend.invoice.service;
 
+import java.sql.SQLException;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
+import java.util.stream.Collectors;
+
+import org.springframework.dao.DeadlockLoserDataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
@@ -11,20 +28,10 @@ import com.tmw.backend.invoice.api.InvoiceStatus;
 import com.tmw.backend.invoice.entity.Invoice;
 import com.tmw.backend.invoice.entity.InvoiceLine;
 import com.tmw.backend.invoice.repository.InvoiceRepository;
+
 import jakarta.persistence.LockTimeoutException;
 import jakarta.persistence.PessimisticLockException;
 import lombok.RequiredArgsConstructor;
-import org.springframework.dao.PessimisticLockingFailureException;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
-import java.util.Comparator;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import java.util.function.Function;
-import java.util.function.UnaryOperator;
-import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -94,10 +101,10 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
     ) {
         validateAllocations(allocations);
         Invoice invoice = lockInvoiceOrThrow(invoiceId);
-        if (invoice.getStatus().isTerminal()) {
+        if (invoice.getStatus().isTerminal() || invoice.getStatus() == InvoiceStatus.APPROVED) {
             throw new BusinessException(
                     ErrorCode.INVALID_STATE_TRANSITION,
-                    "Không thể cập nhật số lượng đối chiếu cho hóa đơn đã ở trạng thái: " + invoice.getStatus()
+                    "Không thể cập nhật số lượng đối chiếu cho hóa đơn ở trạng thái: " + invoice.getStatus()
             );
         }
 
@@ -236,13 +243,51 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
                             "Không tìm thấy hóa đơn: " + invoiceId
                     ));
         } catch (PessimisticLockingFailureException | LockTimeoutException | PessimisticLockException ex) {
+            if (ex instanceof DeadlockLoserDataAccessException || isDeadlockOrSerialization(ex)) {
+                throw ex;
+            }
             throw new BusinessException(
-                    ErrorCode.INVALID_STATE_TRANSITION,
+                    ErrorCode.LOCK_CONFLICT,
                     "Hóa đơn " + invoiceId + " đang được xử lý đối chiếu bởi một tiến trình khác"
             );
         }
     }
 
+    private static boolean isDeadlockOrSerialization(Throwable throwable) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = throwable;
+        while (current != null && visited.add(current)) {
+            if (current instanceof SQLException sqlEx) {
+                String state = sqlEx.getSQLState();
+                if ("40P01".equals(state) || "40001".equals(state)) {
+                    return true;
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+    @Override
+    @Transactional
+    public InvoiceLifecycleSnapshot abortMatching(UUID invoiceId, String reason) {
+        Invoice invoice = lockInvoiceOrThrow(invoiceId);
+        if (invoice.getStatus() != InvoiceStatus.MATCHING) {
+            throw new BusinessException(
+                    ErrorCode.INVALID_STATE_TRANSITION,
+                    String.format(
+                            "Chỉ có thể hoàn tác phiên đối chiếu khi hóa đơn đang ở MATCHING (hiện tại: %s)",
+                            invoice.getStatus()
+                    )
+            );
+        }
+        // Chuyển MATCHING -> RECEIVED mà KHÔNG xóa matched_qty đã cam kết trước đó
+        stateMachine.transition(invoice, InvoiceStatus.RECEIVED, null);
+        if (reason != null && !reason.isBlank()) {
+            invoice.setStatusReason(reason.trim());
+        }
+        Invoice saved = invoiceRepository.saveAndFlush(invoice);
+        return toSnapshot(saved);
+    }
     private static void validateAllocations(List<InvoiceLineAllocationRequest> allocations) {
         if (allocations == null || allocations.isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Danh sách phân bổ dòng hóa đơn không được để trống");

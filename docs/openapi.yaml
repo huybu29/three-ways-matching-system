@@ -418,6 +418,9 @@ paths:
       parameters:
         - { $ref: '#/components/parameters/InvoiceId' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
+      headers:
+        ETag:
+        $ref: '#/components/headers/ETag'
       requestBody:
         content:
           application/json:
@@ -945,17 +948,23 @@ components:
         code:
           type: string
           enum:
-            - VALIDATION_ERROR
+            - UNAUTHORIZED
+            - FORBIDDEN
+            - SOD_VIOLATION
             - NOT_FOUND
-            - DUPLICATE_RESOURCE
             - DUPLICATE_INVOICE
             - ALLOCATION_CAPACITY_EXCEEDED
             - INVALID_STATE_TRANSITION
-            - SOD_VIOLATION
-            - FORBIDDEN
-            - VERSION_CONFLICT
-            - PRECONDITION_REQUIRED
             - IDEMPOTENCY_KEY_REUSED
+            - DUPLICATE_SUPPLIER
+            - DUPLICATE_RESOURCE
+            - LOCK_CONFLICT
+            - DEADLOCK_DETECTED
+            - VERSION_CONFLICT
+            - VALIDATION_ERROR
+            - RESOURCE_NOT_FOUND
+            - PRECONDITION_REQUIRED
+            - DATABASE_TIMEOUT
         detail: { type: string }
         trace_id: { type: string }
         errors:
@@ -1174,49 +1183,76 @@ components:
       properties:
         id: { type: string, format: uuid }
         invoice_line_id: { type: string, format: uuid }
+        po_id: { type: string, format: uuid }
         po_line_id: { type: string, format: uuid }
         grn_line_id: { type: string, format: uuid, nullable: true }
-        qty: { $ref: '#/components/schemas/Quantity' }
-        amount: { $ref: '#/components/schemas/Money' }
-        allocation_state: { type: string, enum: [RESERVED, ALLOCATED, RELEASED] }
-        qty_variance: { $ref: '#/components/schemas/Quantity' }
-        price_variance: { $ref: '#/components/schemas/Money' }
+        matched_qty: { $ref: '#/components/schemas/Quantity' }
+        invoice_unit_price: { $ref: '#/components/schemas/Money' }
+        po_unit_price: { $ref: '#/components/schemas/Money' }
+        matched_amount: { $ref: '#/components/schemas/Money' }
+        qty_variance: { $ref: '#/components/schemas/Quantity', nullable: true }
+        qty_variance_pct: { $ref: '#/components/schemas/Quantity', nullable: true }
+        price_variance: { $ref: '#/components/schemas/Money', nullable: true }
+        price_variance_pct: { $ref: '#/components/schemas/Quantity', nullable: true }
+        confidence_score: { type: string, nullable: true, example: '0.9300' }
         within_tolerance: { type: boolean }
 
     MatchProposal:
       type: object
-      required: [id, invoice_id, status, source, version, created_at]
+      required: [id, invoice_id, status, source, has_variance_exception, version]
       properties:
         id: { type: string, format: uuid }
         invoice_id: { type: string, format: uuid }
         status: { $ref: '#/components/schemas/MatchStatus' }
         source: { type: string, enum: [AUTO, MANUAL] }
-        confidence: { type: number, minimum: 0, maximum: 1, example: 0.93 }
-        total_variance: { $ref: '#/components/schemas/Money' }
-        lines:
-          type: array
-          items: { $ref: '#/components/schemas/MatchLine' }
-        exceptions:
-          type: array
-          items: { $ref: '#/components/schemas/MatchException' }
+        allocation_state: { type: string, enum: [RESERVED, ALLOCATED, RELEASED] }
+        overall_confidence: { type: string, nullable: true, example: '0.9300' }
+        tolerance_policy_id: { type: string, format: uuid, nullable: true }
+        has_variance_exception: { type: boolean }
+        summary_reason: { type: string, nullable: true }
         proposed_by: { type: string, format: uuid }
         approved_by: { type: string, format: uuid, nullable: true }
         posted_by: { type: string, format: uuid, nullable: true }
-        version: { type: integer }
-        created_at: { type: string, format: date-time }
+        line_count: { type: integer }
+        exception_line_count: { type: integer }
+        total_matched_amount: { $ref: '#/components/schemas/Money' }
+        version: { type: integer, format: int64 }
+        lines:
+          type: array
+          items: { $ref: '#/components/schemas/MatchLine' }
 
     MatchRunResult:
       type: object
-      required: [invoice_id, invoice_status, proposals, exceptions]
+      required:
+        - invoice_id
+        - invoice_status
+        - exceptions
+        - total_lines_processed
+        - reserved_pair_count
+        - capacity_exceeded_count
+        - missing_po_count
+        - missing_grn_count
+        - variance_exception_count
+        - run_at
       properties:
         invoice_id: { type: string, format: uuid }
         invoice_status: { $ref: '#/components/schemas/InvoiceStatus' }
-        proposals:
-          type: array
-          items: { $ref: '#/components/schemas/MatchProposal' }
+        invoice_version: { type: integer, format: int64, nullable: true }
+        match:
+          allOf:
+            - $ref: '#/components/schemas/MatchProposal'
+          nullable: true
         exceptions:
           type: array
           items: { $ref: '#/components/schemas/MatchException' }
+        total_lines_processed: { type: integer }
+        reserved_pair_count: { type: integer }
+        capacity_exceeded_count: { type: integer }
+        missing_po_count: { type: integer }
+        missing_grn_count: { type: integer }
+        variance_exception_count: { type: integer }
+        overall_confidence: { type: string, nullable: true, example: '0.9300' }
+        run_at: { type: string, format: date-time }
 
     ExceptionType:
       type: string
@@ -1224,12 +1260,17 @@ components:
         - PRICE_VARIANCE
         - QTY_VARIANCE
         - MISSING_GRN
-        - DUPLICATE_INVOICE
-        - VAT_RATE_MISMATCH
-        - TAX_CODE_MISMATCH
         - CAPACITY_EXCEEDED
+        - TAX_RATE_MISMATCH
+        - TAX_CODE_MISMATCH
         - NO_CANDIDATE_PO
-
+        - AMOUNT_VARIANCE
+        - MISSING_PO
+        - DUPLICATE_INVOICE
+        - CURRENCY_MISMATCH
+    ExceptionStatus:
+      type: string
+      enum: [OPEN, RESOLVED, DISMISSED, WAIVED]
     MatchException:
       type: object
       required: [id, type, invoice_id, status, version, created_at]
@@ -1238,7 +1279,7 @@ components:
         type: { $ref: '#/components/schemas/ExceptionType' }
         invoice_id: { type: string, format: uuid }
         match_id: { type: string, format: uuid, nullable: true }
-        status: { type: string, enum: [OPEN, RESOLVED, DISMISSED] }
+        status: { type: string, enum: [OPEN, RESOLVED, DISMISSED, WAIVED] }
         details: { type: object, additionalProperties: true }
         suggested_action: { type: string }
         version: { type: integer }

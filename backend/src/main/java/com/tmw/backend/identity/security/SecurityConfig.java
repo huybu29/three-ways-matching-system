@@ -1,7 +1,9 @@
 package com.tmw.backend.identity.security;
 
-import java.util.List;
-
+import com.tmw.backend.common.filter.IdempotencyFilter;
+import com.tmw.backend.common.filter.TraceIdFilter;
+import com.tmw.backend.common.security.CurrentActorProvider;
+import com.tmw.backend.identity.api.AuthenticatedUser;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -26,10 +28,7 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 
-import com.tmw.backend.common.filter.IdempotencyFilter;
-import com.tmw.backend.common.filter.TraceIdFilter;
-import com.tmw.backend.common.security.CurrentActorProvider;
-import com.tmw.backend.identity.api.AuthenticatedUser;
+import java.util.List;
 
 @Configuration
 @EnableWebSecurity
@@ -64,9 +63,9 @@ public class SecurityConfig {
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                .requestMatchers(HttpMethod.POST, "/auth/login", "/v1/auth/login","/api/auth/login", "/api/v1/auth/login").permitAll()
+                .requestMatchers(HttpMethod.POST, "/auth/login", "/v1/auth/login", "/api/auth/login", "/api/v1/auth/login").permitAll()
                 .requestMatchers(HttpMethod.GET, "/actuator/health").permitAll()
-                .requestMatchers(HttpMethod.GET, "/actuator/metrics", "/actuator/metrics/**").hasAnyRole("ADMIN", "AUDITOR")
+                .requestMatchers(HttpMethod.GET, "/actuator/info", "/actuator/metrics", "/actuator/metrics/**").hasAnyRole("ADMIN", "AUDITOR")
                 .anyRequest().authenticated()
             )
             .exceptionHandling(ex -> ex
@@ -85,6 +84,13 @@ public class SecurityConfig {
             .addFilterAfter(idempotencyFilter, JwtAuthenticationFilter.class);
 
         return http.build();
+    }
+
+    @Bean
+    public FilterRegistrationBean<TraceIdFilter> traceIdFilterRegistration(TraceIdFilter filter) {
+        FilterRegistrationBean<TraceIdFilter> registration = new FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
     }
 
     @Bean

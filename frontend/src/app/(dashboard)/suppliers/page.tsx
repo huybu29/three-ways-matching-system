@@ -66,8 +66,37 @@ export default function SuppliersPage() {
   );
 
   useEffect(() => {
-    fetchSuppliers();
-  }, [fetchSuppliers]);
+    let cancelled = false;
+    listSuppliers({
+      tax_code: appliedTaxFilter.trim() || undefined,
+      limit: 20,
+    })
+      .then((res) => {
+        if (cancelled) return;
+        setItems(res.items);
+        setNextCursor(res.next_cursor);
+        setHasMore(res.has_more);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (isProblemDetailError(err)) {
+          setPageError(err);
+        } else {
+          setPageError({
+            status: 0,
+            code: 'NETWORK_ERROR',
+            title: 'Lỗi kết nối',
+            detail: 'Không thể kết nối tới máy chủ API.',
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [appliedTaxFilter]);
 
   function openCreateModal() {
     setEditingSupplier(null);
@@ -160,7 +189,13 @@ export default function SuppliersPage() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          setAppliedTaxFilter(taxInput);
+          if (taxInput !== appliedTaxFilter) {
+            setLoading(true);
+            setPageError(null);
+            setAppliedTaxFilter(taxInput);
+          } else {
+            void fetchSuppliers();
+          }
         }}
         className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4"
       >
@@ -185,6 +220,8 @@ export default function SuppliersPage() {
             type="button"
             onClick={() => {
               setTaxInput('');
+              setLoading(true);
+              setPageError(null);
               setAppliedTaxFilter('');
             }}
             className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-400 hover:text-white"

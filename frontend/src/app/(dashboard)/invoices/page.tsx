@@ -88,8 +88,28 @@ export default function InvoicesPage() {
   }, [statusFilter]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let cancelled = false;
+    Promise.all([
+      listInvoices({ status: statusFilter || undefined, limit: 30 }),
+      listSuppliers({ limit: 100 }),
+      listPurchaseOrders({ limit: 100 }),
+    ])
+      .then(([invRes, supRes, poRes]) => {
+        if (cancelled) return;
+        setInvoices(invRes.items);
+        setSuppliers(supRes.items);
+        setOrders(poRes.items);
+      })
+      .catch((err) => {
+        if (!cancelled && isProblemDetailError(err)) setPageError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [statusFilter]);
 
   async function handleSelectPoForInvoice(poId: string) {
     setPurchaseOrderId(poId);
@@ -235,7 +255,11 @@ export default function InvoicesPage() {
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value as InvoiceStatus | '')}
+          onChange={(e) => {
+            setLoading(true);
+            setPageError(null);
+            setStatusFilter(e.target.value as InvoiceStatus | '');
+          }}
           className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 outline-none"
         >
           <option value="">Tất cả trạng thái</option>

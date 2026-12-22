@@ -21,6 +21,7 @@ public interface PoLineCapacityRepository extends JpaRepository<PoLineCapacity, 
     boolean existsByPoLineId(UUID poLineId);
 
     Optional<PoLineCapacity> findByPoLineId(UUID poLineId);
+
     List<PoLineCapacity> findAllByPoLineIdIn(Collection<UUID> poLineIds);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
@@ -102,4 +103,25 @@ public interface PoLineCapacityRepository extends JpaRepository<PoLineCapacity, 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT c FROM PoLineCapacity c WHERE c.poLineId IN :poLineIds ORDER BY c.poLineId ASC")
     List<PoLineCapacity> findAllByPoLineIdInForUpdate(@Param("poLineIds") Collection<UUID> poLineIds);
+
+    @Query("""
+            SELECT c FROM PoLineCapacity c
+            WHERE c.poLineId IN :poLineIds
+               OR c.reservedQty <> 0
+               OR c.allocatedQty <> 0
+               OR c.reservedAmount <> 0
+               OR c.allocatedAmount <> 0
+            ORDER BY c.poLineId ASC
+            """)
+    List<PoLineCapacity> findAllForReconciliation(@Param("poLineIds") Collection<UUID> poLineIds);
+
+    @Query("""
+            SELECT c FROM PoLineCapacity c
+            WHERE c.reservedQty <> 0
+               OR c.allocatedQty <> 0
+               OR c.reservedAmount <> 0
+               OR c.allocatedAmount <> 0
+            ORDER BY c.poLineId ASC
+            """)
+    List<PoLineCapacity> findAllWithNonZeroUsage();
 }

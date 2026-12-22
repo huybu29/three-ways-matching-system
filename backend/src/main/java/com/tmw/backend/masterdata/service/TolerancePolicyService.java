@@ -235,7 +235,16 @@ public class TolerancePolicyService implements TolerancePolicyApi {
         boolean requireGrn = request.requireGrn() != null ? request.requireGrn() : policy.isRequireGrn();
         boolean isDefault = request.isDefault() != null ? request.isDefault() : policy.isDefault();
         boolean isActive = request.active() != null ? request.active() : policy.isActive();
-
+        if (isActive && isDefault) {
+            boolean anotherActiveDefaultExists = policyRepository.findByActiveTrue().stream()
+                    .anyMatch(p -> p.isDefault() && !p.getId().equals(policy.getId()));
+            if (anotherActiveDefaultExists) {
+                throw new BusinessException(
+                        ErrorCode.VALIDATION_ERROR,
+                        "Đã tồn tại chính sách dung sai mặc định đang hoạt động"
+                );
+            }
+        }
         policy.update(
                 request.name(),
                 supplier,
@@ -250,12 +259,7 @@ public class TolerancePolicyService implements TolerancePolicyApi {
         );
 
         if (isActive) {
-            if (isDefault) {
-                deactivateOtherDefaultPolicies(policy.getId());
-            }
             policy.activate();
-        } else {
-            policy.deactivate();
         }
 
         return policyRepository.saveAndFlush(policy);

@@ -4,8 +4,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.UUID;
 
-import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
-import com.tmw.backend.allocation.api.CapacitySnapshot;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 
@@ -102,22 +100,40 @@ public class PoLineCapacity {
     }
 
     public void reserve(BigDecimal qty, BigDecimal amount, boolean requireGrn) {
+        LineReservationResult result = tryReserve(qty, amount, requireGrn);
+        if (!result.reserved()) {
+            throw new AllocationCapacityExceededException(
+                    result.currentCapacity(),
+                    result.requestedQty(),
+                    result.requestedAmount()
+            );
+        }
+    }
+
+    public LineReservationResult tryReserve(BigDecimal qty, BigDecimal amount, boolean requireGrn) {
         BigDecimal normQty = normalizePositive(qty, "qty");
         BigDecimal normAmount = normalizeNonNegative(amount, "amount");
 
-        boolean exceedsOrdered = getRemainingQty().compareTo(normQty) < 0
-                || getRemainingAmount().compareTo(normAmount) < 0;
+        boolean exceedsOrderedQty = getRemainingQty().compareTo(normQty) < 0;
+        boolean exceedsOrderedAmount = getRemainingAmount().compareTo(normAmount) < 0;
         boolean exceedsReceived = requireGrn
                 && this.allocatedQty.add(this.reservedQty).add(normQty).compareTo(this.receivedQty) > 0;
 
-        if (exceedsOrdered || exceedsReceived) {
-            throw new AllocationCapacityExceededException(toSnapshot(), normQty, normAmount);
+        if (exceedsOrderedQty || exceedsOrderedAmount || exceedsReceived) {
+            String reason = buildExceededReason(
+                    normQty, normAmount, exceedsOrderedQty, exceedsOrderedAmount, exceedsReceived
+            );
+            return LineReservationResult.exceeded(
+                    poLineId, normQty, normAmount, requireGrn, toSnapshot(), reason
+            );
         }
 
         this.reservedQty = this.reservedQty.add(normQty);
         this.reservedAmount = this.reservedAmount.add(normAmount);
         assertInvariant();
+        return LineReservationResult.reserved(poLineId, normQty, normAmount, requireGrn, toSnapshot());
     }
+
     public void confirm(BigDecimal qty, BigDecimal amount) {
         BigDecimal normQty = normalizePositive(qty, "qty");
         BigDecimal normAmount = normalizeNonNegative(amount, "amount");
@@ -157,6 +173,35 @@ public class PoLineCapacity {
         BigDecimal normAmount = normalizeNonNegative(amount, "received_amount");
         this.receivedQty = this.receivedQty.add(normQty);
         this.receivedAmount = this.receivedAmount.add(normAmount);
+    }
+
+    private String buildExceededReason(
+            BigDecimal normQty,
+            BigDecimal normAmount,
+            boolean exceedsOrderedQty,
+            boolean exceedsOrderedAmount,
+            boolean exceedsReceived
+    ) {
+        StringBuilder sb = new StringBuilder("Vượt hạn mức PO line ")
+                .append(poLineId)
+                .append(" (");
+        if (exceedsOrderedQty) {
+            sb.append("qty còn ").append(getRemainingQty().toPlainString())
+                    .append(" < ").append(normQty.toPlainString()).append("; ");
+        }
+        if (exceedsOrderedAmount) {
+            sb.append("amount còn ").append(getRemainingAmount().toPlainString())
+                    .append(" < ").append(normAmount.toPlainString()).append("; ");
+        }
+        if (exceedsReceived) {
+            BigDecimal availableReceived = this.receivedQty.subtract(this.allocatedQty).subtract(this.reservedQty);
+            sb.append("received khả dụng ").append(availableReceived.toPlainString())
+                    .append(" < ").append(normQty.toPlainString()).append("; ");
+        }
+        if (sb.toString().endsWith("; ")) {
+            sb.setLength(sb.length() - 2);
+        }
+        return sb.append(')').toString();
     }
 
     private void assertInvariant() {

@@ -11,6 +11,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.masterdata.api.ToleranceEvaluation;
 import com.tmw.backend.masterdata.api.TolerancePolicyInfo;
 import com.tmw.backend.matchexception.api.CreateMatchExceptionCommand;
 import com.tmw.backend.matchexception.api.ExceptionDetailsStandard;
@@ -50,6 +51,15 @@ public class ToleranceExceptionEvaluator {
             LinePolicyCheckInput input,
             TolerancePolicyInfo policy
     ) {
+        return evaluateAndRecord(input, policy, true);
+    }
+
+    @Transactional
+    public List<MatchExceptionDto> evaluateAndRecord(
+            LinePolicyCheckInput input,
+            TolerancePolicyInfo policy,
+            boolean includeMissingGrn
+    ) {
         if (input == null || policy == null) {
             throw new BusinessException(
                     ErrorCode.VALIDATION_ERROR,
@@ -57,9 +67,69 @@ public class ToleranceExceptionEvaluator {
             );
         }
 
+        BigDecimal qtyVariance = input.invoiceQty().subtract(input.referenceQty()).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal qtyVariancePct = calculatePercentageVariance(qtyVariance.abs(), input.referenceQty());
+        BigDecimal priceVariance = input.invoiceUnitPrice().subtract(input.poUnitPrice()).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal priceVariancePct = calculatePercentageVariance(priceVariance.abs(), input.poUnitPrice());
+        BigDecimal invoiceAmount = input.invoiceQty().multiply(input.invoiceUnitPrice()).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal expectedAmount = input.referenceQty().multiply(input.poUnitPrice()).setScale(4, RoundingMode.HALF_UP);
+        BigDecimal amountVariance = invoiceAmount.subtract(expectedAmount).setScale(4, RoundingMode.HALF_UP);
+
+        boolean grnOk = !policy.requireGrn() || input.hasLinkedGrn();
+        boolean qtyOk = qtyVariancePct.compareTo(policy.qtyTolerancePct()) <= 0;
+        boolean priceOk = priceVariancePct.compareTo(policy.priceTolerancePct()) <= 0;
+        boolean amountOk = amountVariance.abs().compareTo(policy.amountToleranceAbs()) <= 0;
+
+        ToleranceEvaluation evaluation = new ToleranceEvaluation(
+                policy.id(),
+                null,
+                0,
+                qtyOk,
+                priceOk,
+                amountOk,
+                grnOk,
+                grnOk && qtyOk && priceOk && amountOk
+        );
+
+        VarianceResult variance = new VarianceResult(
+                input.referenceQty(),
+                qtyVariance,
+                qtyVariancePct,
+                priceVariance,
+                priceVariancePct,
+                amountVariance
+        );
+
+        return recordFromEvaluation(input, variance, evaluation, policy, includeMissingGrn);
+    }
+
+    @Transactional
+    public List<MatchExceptionDto> recordFromEvaluation(
+            LinePolicyCheckInput input,
+            VarianceResult variance,
+            ToleranceEvaluation evaluation,
+            TolerancePolicyInfo policy,
+            boolean includeMissingGrn
+    ) {
+        if (input == null || variance == null || evaluation == null) {
+            throw new BusinessException(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Dữ liệu kết quả đánh giá dung sai không được null"
+            );
+        }
+
+        if (evaluation.withinTolerance()) {
+            return List.of();
+        }
+
+        UUID policyId = evaluation.policyId() != null ? evaluation.policyId() : (policy != null ? policy.id() : null);
+        BigDecimal qtyThreshold = policy != null ? policy.qtyTolerancePct() : null;
+        BigDecimal priceThreshold = policy != null ? policy.priceTolerancePct() : null;
+        BigDecimal amountThreshold = policy != null ? policy.amountToleranceAbs() : null;
+
         List<CreateMatchExceptionCommand> commands = new ArrayList<>();
 
-        if (policy.requireGrn() && !input.hasLinkedGrn()) {
+        if (includeMissingGrn && !evaluation.grnRequirementMet()) {
             commands.add(new CreateMatchExceptionCommand(
                     input.invoiceId(),
                     input.invoiceLineId(),
@@ -77,9 +147,7 @@ public class ToleranceExceptionEvaluator {
             ));
         }
 
-        BigDecimal qtyVariance = input.invoiceQty().subtract(input.referenceQty()).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal qtyVariancePct = calculatePercentageVariance(qtyVariance.abs(), input.referenceQty());
-        if (qtyVariancePct.compareTo(policy.qtyTolerancePct()) > 0) {
+        if (!evaluation.qtyWithinTolerance()) {
             commands.add(new CreateMatchExceptionCommand(
                     input.invoiceId(),
                     input.invoiceLineId(),
@@ -88,24 +156,22 @@ public class ToleranceExceptionEvaluator {
                     ExceptionType.QTY_VARIANCE,
                     String.format(
                             "Chênh lệch số lượng (%s%%) vượt ngưỡng cho phép (%s%%)",
-                            qtyVariancePct.toPlainString(),
-                            policy.qtyTolerancePct().toPlainString()
+                            variance.qtyVariancePct().toPlainString(),
+                            qtyThreshold != null ? qtyThreshold.toPlainString() : "N/A"
                     ),
                     ExceptionDetailsStandard.varianceDetails(
                             "QUANTITY",
                             input.referenceQty(),
                             input.invoiceQty(),
-                            qtyVariance,
-                            qtyVariancePct,
-                            policy.qtyTolerancePct(),
-                            policy.id()
+                            variance.qtyVariance(),
+                            variance.qtyVariancePct(),
+                            qtyThreshold,
+                            policyId
                     )
             ));
         }
 
-        BigDecimal priceVariance = input.invoiceUnitPrice().subtract(input.poUnitPrice()).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal priceVariancePct = calculatePercentageVariance(priceVariance.abs(), input.poUnitPrice());
-        if (priceVariancePct.compareTo(policy.priceTolerancePct()) > 0) {
+        if (!evaluation.priceWithinTolerance()) {
             commands.add(new CreateMatchExceptionCommand(
                     input.invoiceId(),
                     input.invoiceLineId(),
@@ -114,25 +180,24 @@ public class ToleranceExceptionEvaluator {
                     ExceptionType.PRICE_VARIANCE,
                     String.format(
                             "Chênh lệch đơn giá (%s%%) vượt ngưỡng cho phép (%s%%)",
-                            priceVariancePct.toPlainString(),
-                            policy.priceTolerancePct().toPlainString()
+                            variance.priceVariancePct().toPlainString(),
+                            priceThreshold != null ? priceThreshold.toPlainString() : "N/A"
                     ),
                     ExceptionDetailsStandard.varianceDetails(
                             "PRICE",
                             input.poUnitPrice(),
                             input.invoiceUnitPrice(),
-                            priceVariance,
-                            priceVariancePct,
-                            policy.priceTolerancePct(),
-                            policy.id()
+                            variance.priceVariance(),
+                            variance.priceVariancePct(),
+                            priceThreshold,
+                            policyId
                     )
             ));
         }
 
-        BigDecimal invoiceAmount = input.invoiceQty().multiply(input.invoiceUnitPrice()).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal expectedAmount = input.referenceQty().multiply(input.poUnitPrice()).setScale(4, RoundingMode.HALF_UP);
-        BigDecimal amountVariance = invoiceAmount.subtract(expectedAmount).setScale(4, RoundingMode.HALF_UP);
-        if (amountVariance.abs().compareTo(policy.amountToleranceAbs()) > 0) {
+        if (!evaluation.amountWithinTolerance()) {
+            BigDecimal invoiceAmount = input.invoiceQty().multiply(input.invoiceUnitPrice()).setScale(4, RoundingMode.HALF_UP);
+            BigDecimal expectedAmount = input.referenceQty().multiply(input.poUnitPrice()).setScale(4, RoundingMode.HALF_UP);
             commands.add(new CreateMatchExceptionCommand(
                     input.invoiceId(),
                     input.invoiceLineId(),
@@ -141,17 +206,17 @@ public class ToleranceExceptionEvaluator {
                     ExceptionType.AMOUNT_VARIANCE,
                     String.format(
                             "Chênh lệch thành tiền (%s) vượt ngưỡng cho phép (%s)",
-                            amountVariance.abs().toPlainString(),
-                            policy.amountToleranceAbs().toPlainString()
+                            variance.amountVariance().abs().toPlainString(),
+                            amountThreshold != null ? amountThreshold.toPlainString() : "N/A"
                     ),
                     ExceptionDetailsStandard.varianceDetails(
                             "AMOUNT",
                             expectedAmount,
                             invoiceAmount,
-                            amountVariance,
+                            variance.amountVariance(),
                             null,
-                            policy.amountToleranceAbs(),
-                            policy.id()
+                            amountThreshold,
+                            policyId
                     )
             ));
         }

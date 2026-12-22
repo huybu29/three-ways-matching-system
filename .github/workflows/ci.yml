@@ -1,6 +1,7 @@
 qa-newman-e2e:
     name: QA Postman / Newman E2E Suite
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: backend-build-and-test
     services:
       postgres:
@@ -34,19 +35,19 @@ qa-newman-e2e:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 21
+          java-version: '21'
           cache: maven
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '20'
 
       - name: Install Newman
         run: npm install -g newman
 
       - name: Package Backend Jar
         working-directory: backend
-        run: mvn package -DskipTests
+        run: mvn -B package -DskipTests
 
       - name: Boot Backend & Wait for Healthcheck
         working-directory: backend
@@ -72,6 +73,7 @@ qa-newman-e2e:
 
       - name: Run 01 - Auth & Master Data Collection
         run: |
+          mkdir -p reports
           newman run qa/postman/01-auth-and-masterdata.postman_collection.json \
             -e qa/postman/ci.postman_environment.json \
             --export-environment qa/postman/ci.postman_environment.json \
@@ -82,8 +84,24 @@ qa-newman-e2e:
         run: |
           newman run qa/postman/02-documents.postman_collection.json \
             -e qa/postman/ci.postman_environment.json \
+            --export-environment qa/postman/ci.postman_environment.json \
             --reporters cli,junit \
             --reporter-junit-export reports/newman-02-documents.xml
+
+      - name: Run 03 - Matching E2E Collection
+        run: |
+          newman run qa/postman/03-matching.postman_collection.json \
+            -e qa/postman/ci.postman_environment.json \
+            --export-environment qa/postman/ci.postman_environment.json \
+            --reporters cli,junit \
+            --reporter-junit-export reports/newman-03-matching.xml
+
+      - name: Print Backend Log on Failure
+        if: failure()
+        run: |
+          if [ -f backend/backend.log ]; then
+            tail -n 200 backend/backend.log
+          fi
 
       - name: Upload Newman JUnit Reports
         if: always()
@@ -91,3 +109,28 @@ qa-newman-e2e:
         with:
           name: newman-e2e-reports
           path: reports/*.xml
+allocation-concurrency-gate:
+    name: Allocation Concurrency Gate (Testcontainers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run allocation unit & Testcontainers concurrency tests (20-50 threads)
+        working-directory: backend
+        run: >-
+          mvn -B test
+          -Dtest=AllocationUnitTest,AllocationMetricsTest,CapacityConcurrency30ThreadsIntegrationTest,CapacityEngineConcurrencyIntegrationTest,CapacityConcurrencySpikeTest,Hikari50ThreadsConcurrencyTest
+
+      - name: Upload Surefire reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allocation-concurrency-surefire
+          path: backend/target/surefire-reports/*.xml

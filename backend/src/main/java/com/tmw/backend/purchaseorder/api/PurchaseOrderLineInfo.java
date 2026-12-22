@@ -6,6 +6,22 @@ import java.util.UUID;
 public record PurchaseOrderLineInfo(
         UUID id,
         UUID purchaseOrderId,
-        BigDecimal unitPrice
+        BigDecimal unitPrice,
+        BigDecimal orderedQty,
+        String currencyCode,
+        BigDecimal vatRate
 ) {
+    public PurchaseOrderLineInfo(UUID id, UUID purchaseOrderId, BigDecimal unitPrice) {
+        this(id, purchaseOrderId, unitPrice, null, null, null);
+    }
+
+    public PurchaseOrderLineInfo(
+            UUID id,
+            UUID purchaseOrderId,
+            BigDecimal unitPrice,
+            BigDecimal orderedQty,
+            String currencyCode
+    ) {
+        this(id, purchaseOrderId, unitPrice, orderedQty, currencyCode, null);
+    }
 }

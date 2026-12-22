@@ -1,21 +1,21 @@
 package com.tmw.backend.audit;
 
-import com.tmw.backend.common.error.BusinessException;
-import com.tmw.backend.invoice.api.InvoiceLifecycleApi;
-import com.tmw.backend.masterdata.dto.SupplierRequest;
-import com.tmw.backend.masterdata.entity.Supplier;
-import com.tmw.backend.masterdata.service.SupplierService;
-import com.tmw.backend.testinfra.PostgresContainerBase;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
-import java.util.UUID;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import com.tmw.backend.common.error.BusinessException;
+import com.tmw.backend.invoice.api.InvoiceLifecycleApi;
+import com.tmw.backend.masterdata.dto.SupplierRequest;
+import com.tmw.backend.masterdata.entity.Supplier;
+import com.tmw.backend.masterdata.service.SupplierService;
+import com.tmw.backend.testinfra.PostgresContainerBase;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -33,10 +33,11 @@ class AuditLogImmutabilityIntegrationTest extends PostgresContainerBase {
     @Test
     void shouldCaptureAuditSnapshotOnCreateSupplier() {
         String suffix = UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        String taxCode = String.format("031%07d", (long) (Math.random() * 10_000_000L));
         Supplier created = supplierService.create(new SupplierRequest(
                 "SUP_" + suffix,
                 "Nhà cung cấp " + suffix,
-                "031" + (long) (Math.random() * 1_000_000_0L),
+                taxCode,
                 "TP. Hồ Chí Minh"
         ));
 
@@ -48,7 +49,6 @@ class AuditLogImmutabilityIntegrationTest extends PostgresContainerBase {
         assertThat(rows).hasSize(1);
         assertThat(rows.get(0).get("action")).isEqualTo("CREATE");
     }
-
     @Test
     void shouldRollbackAuditLogWhenBusinessActionFails() {
         long beforeCount = countAuditLogs();

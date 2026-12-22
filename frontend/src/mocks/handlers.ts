@@ -148,7 +148,7 @@ const mockInvoices = [
     issue_date: '2026-11-14',
     currency: 'VND',
     status: 'RECEIVED',
-    status_reason: null,
+    status_reason: null as string | null,
     subtotal: '2500000.0000',
     vat_amount: '250000.0000',
     total: '2750000.0000',
@@ -494,7 +494,7 @@ export const handlers = [
     }
     const body = (await request.json()) as { reason?: string };
     found.status = 'VOID';
-    found.status_reason = body.reason || null;
+    (found as { status_reason: string | null }).status_reason = body.reason || null;
     found.version += 1;
     return HttpResponse.json(found, { headers: { ETag: `"${found.version}"` } });
   }),

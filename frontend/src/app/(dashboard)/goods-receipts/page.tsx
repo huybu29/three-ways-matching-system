@@ -57,8 +57,29 @@ export default function GoodsReceiptsPage() {
   }, [poFilter]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    let cancelled = false;
+    Promise.all([
+      listGoodsReceipts({
+        purchase_order_id: poFilter || undefined,
+        limit: 30,
+      }),
+      listPurchaseOrders({ status: 'OPEN', limit: 100 }),
+    ])
+      .then(([grnRes, poRes]) => {
+        if (cancelled) return;
+        setGrns(grnRes.items);
+        setOpenOrders(poRes.items);
+      })
+      .catch((err) => {
+        if (!cancelled && isProblemDetailError(err)) setPageError(err);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [poFilter]);
 
   async function handleSelectPo(poId: string) {
     setSelectedPoId(poId);
@@ -151,7 +172,11 @@ export default function GoodsReceiptsPage() {
       <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
         <select
           value={poFilter}
-          onChange={(e) => setPoFilter(e.target.value)}
+          onChange={(e) => {
+            setLoading(true);
+            setPageError(null);
+            setPoFilter(e.target.value);
+          }}
           className="min-w-[240px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 outline-none"
         >
           <option value="">Tất cả đơn đặt hàng (PO)</option>

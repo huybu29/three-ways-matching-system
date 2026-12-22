@@ -1396,7 +1396,7 @@ export interface components {
             title: string;
             status: number;
             /** @enum {string} */
-            code: "VALIDATION_ERROR" | "NOT_FOUND" | "DUPLICATE_RESOURCE" | "DUPLICATE_INVOICE" | "ALLOCATION_CAPACITY_EXCEEDED" | "INVALID_STATE_TRANSITION" | "SOD_VIOLATION" | "FORBIDDEN" | "VERSION_CONFLICT" | "PRECONDITION_REQUIRED" | "IDEMPOTENCY_KEY_REUSED";
+            code: "UNAUTHORIZED" | "FORBIDDEN" | "SOD_VIOLATION" | "NOT_FOUND" | "DUPLICATE_INVOICE" | "ALLOCATION_CAPACITY_EXCEEDED" | "INVALID_STATE_TRANSITION" | "IDEMPOTENCY_KEY_REUSED" | "DUPLICATE_SUPPLIER" | "DUPLICATE_RESOURCE" | "LOCK_CONFLICT" | "DEADLOCK_DETECTED" | "VERSION_CONFLICT" | "VALIDATION_ERROR" | "RESOURCE_NOT_FOUND" | "PRECONDITION_REQUIRED" | "DATABASE_TIMEOUT";
             detail?: string;
             trace_id?: string;
             errors?: {
@@ -1571,15 +1571,21 @@ export interface components {
             /** Format: uuid */
             invoice_line_id?: string;
             /** Format: uuid */
+            po_id?: string;
+            /** Format: uuid */
             po_line_id?: string;
             /** Format: uuid */
             grn_line_id?: string | null;
-            qty?: components["schemas"]["Quantity"];
-            amount?: components["schemas"]["Money"];
-            /** @enum {string} */
-            allocation_state?: "RESERVED" | "ALLOCATED" | "RELEASED";
+            matched_qty?: components["schemas"]["Quantity"];
+            invoice_unit_price?: components["schemas"]["Money"];
+            po_unit_price?: components["schemas"]["Money"];
+            matched_amount?: components["schemas"]["Money"];
             qty_variance?: components["schemas"]["Quantity"];
+            qty_variance_pct?: components["schemas"]["Quantity"];
             price_variance?: components["schemas"]["Money"];
+            price_variance_pct?: components["schemas"]["Quantity"];
+            /** @example 0.9300 */
+            confidence_score?: string | null;
             within_tolerance?: boolean;
         };
         MatchProposal: {
@@ -1590,30 +1596,50 @@ export interface components {
             status: components["schemas"]["MatchStatus"];
             /** @enum {string} */
             source: "AUTO" | "MANUAL";
-            /** @example 0.93 */
-            confidence?: number;
-            total_variance?: components["schemas"]["Money"];
-            lines?: components["schemas"]["MatchLine"][];
-            exceptions?: components["schemas"]["MatchException"][];
+            /** @enum {string} */
+            allocation_state?: "RESERVED" | "ALLOCATED" | "RELEASED";
+            /** @example 0.9300 */
+            overall_confidence?: string | null;
+            /** Format: uuid */
+            tolerance_policy_id?: string | null;
+            has_variance_exception: boolean;
+            summary_reason?: string | null;
             /** Format: uuid */
             proposed_by?: string;
             /** Format: uuid */
             approved_by?: string | null;
             /** Format: uuid */
             posted_by?: string | null;
+            line_count?: number;
+            exception_line_count?: number;
+            total_matched_amount?: components["schemas"]["Money"];
+            /** Format: int64 */
             version: number;
-            /** Format: date-time */
-            created_at: string;
+            lines?: components["schemas"]["MatchLine"][];
         };
         MatchRunResult: {
             /** Format: uuid */
             invoice_id: string;
             invoice_status: components["schemas"]["InvoiceStatus"];
-            proposals: components["schemas"]["MatchProposal"][];
+            /** Format: int64 */
+            invoice_version?: number | null;
+            match?: components["schemas"]["MatchProposal"] | null;
             exceptions: components["schemas"]["MatchException"][];
+            total_lines_processed: number;
+            reserved_pair_count: number;
+            capacity_exceeded_count: number;
+            missing_po_count: number;
+            missing_grn_count: number;
+            variance_exception_count: number;
+            /** @example 0.9300 */
+            overall_confidence?: string | null;
+            /** Format: date-time */
+            run_at: string;
         };
         /** @enum {string} */
-        ExceptionType: "PRICE_VARIANCE" | "QTY_VARIANCE" | "MISSING_GRN" | "DUPLICATE_INVOICE" | "VAT_RATE_MISMATCH" | "TAX_CODE_MISMATCH" | "CAPACITY_EXCEEDED" | "NO_CANDIDATE_PO";
+        ExceptionType: "PRICE_VARIANCE" | "QTY_VARIANCE" | "MISSING_GRN" | "CAPACITY_EXCEEDED" | "TAX_RATE_MISMATCH" | "TAX_CODE_MISMATCH" | "NO_CANDIDATE_PO" | "AMOUNT_VARIANCE" | "MISSING_PO" | "DUPLICATE_INVOICE" | "CURRENCY_MISMATCH";
+        /** @enum {string} */
+        ExceptionStatus: "OPEN" | "RESOLVED" | "DISMISSED" | "WAIVED";
         MatchException: {
             /** Format: uuid */
             id: string;
@@ -1623,7 +1649,7 @@ export interface components {
             /** Format: uuid */
             match_id?: string | null;
             /** @enum {string} */
-            status: "OPEN" | "RESOLVED" | "DISMISSED";
+            status: "OPEN" | "RESOLVED" | "DISMISSED" | "WAIVED";
             details?: {
                 [key: string]: unknown;
             };

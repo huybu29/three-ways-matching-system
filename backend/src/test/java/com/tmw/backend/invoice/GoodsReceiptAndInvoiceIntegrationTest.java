@@ -58,8 +58,7 @@ import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
 class GoodsReceiptAndInvoiceIntegrationTest {
 
     @Container
-    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine").withInitScript("db/migration/V2__create_idempotency_key.sql");
-
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
     @DynamicPropertySource
     static void registerPgProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", postgres::getJdbcUrl);

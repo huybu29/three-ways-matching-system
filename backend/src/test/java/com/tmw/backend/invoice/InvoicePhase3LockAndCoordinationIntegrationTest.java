@@ -1,5 +1,27 @@
 package com.tmw.backend.invoice;
 
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+
 import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
 import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
@@ -20,26 +42,6 @@ import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
 import com.tmw.backend.testinfra.PostgresContainerBase;
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionTemplate;
-
-import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.util.List;
-import java.util.UUID;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerBase {
@@ -62,8 +64,11 @@ class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerB
     @Autowired
     private PlatformTransactionManager transactionManager;
 
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
     @Test
-    @DisplayName("FOR UPDATE NOWAIT: hai luồng chạy đối chiếu đồng thời trên cùng hóa đơn -> luồng 1 thành công, luồng 2 nhận 409")
+    @DisplayName("FOR UPDATE NOWAIT: hai luồng chạy đối chiếu đồng thời trên cùng hóa đơn -> luồng 1 thành công, luồng 2 nhận 409 LOCK_CONFLICT")
     void concurrentStartMatching_secondThreadReceives409Conflict() throws Exception {
         Supplier supplier = createSupplier();
         Invoice invoice = createInvoice(supplier.getId(), null, new BigDecimal("20.0000"));
@@ -105,7 +110,9 @@ class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerB
             });
 
             assertThat(thread1Future.get(10, TimeUnit.SECONDS)).isEqualTo(InvoiceStatus.MATCHED);
-            assertThat(thread2Future.get(10, TimeUnit.SECONDS)).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION);
+            ErrorCode thread2Error = thread2Future.get(10, TimeUnit.SECONDS);
+            assertThat(thread2Error).isEqualTo(ErrorCode.LOCK_CONFLICT);
+            assertThat(thread2Error.getStatus().value()).isEqualTo(409);
 
             Invoice persisted = invoiceRepository.findById(invoiceId).orElseThrow();
             assertThat(persisted.getStatus()).isEqualTo(InvoiceStatus.MATCHED);
@@ -127,7 +134,6 @@ class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerB
 
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
 
-        // 1. Bắt đầu đối chiếu + giữ chỗ PO (BE-3) + giữ chỗ matched_qty (BE-4) + hoàn tất MATCHED
         tx.executeWithoutResult(status -> {
             invoiceLifecycleApi.startMatching(invoiceId);
             capacityAllocationService.reserve(poLineId, new BigDecimal("40.0000"), new BigDecimal("440000.0000"));
@@ -145,13 +151,12 @@ class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerB
         CapacitySnapshot poCapAfterMatch = capacityAllocationService.getSnapshot(poLineId);
         assertThat(poCapAfterMatch.reservedQty()).isEqualByComparingTo("40.0000");
 
-        // 2. Hủy đối chiếu: giải phóng PO capacity (BE-3) + giải phóng matched_qty (BE-4) + đưa hóa đơn về RECEIVED
         tx.executeWithoutResult(status -> {
-            capacityAllocationService.release(poLineId, new BigDecimal("40.0000"), new BigDecimal("440000.0000"));
             invoiceLifecycleApi.releaseMatchedQuantities(
                     invoiceId,
                     List.of(new InvoiceLineAllocationRequest(invoiceLineId, new BigDecimal("40.0000")))
             );
+            capacityAllocationService.release(poLineId, new BigDecimal("40.0000"), new BigDecimal("440000.0000"));
             invoiceLifecycleApi.resetToReceived(invoiceId);
         });
 
@@ -159,6 +164,30 @@ class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerB
         assertThat(lineSnapshots.get(0).matchedQty()).isEqualByComparingTo("0.0000");
         assertThat(invoiceRepository.findById(invoiceId).orElseThrow().getStatus()).isEqualTo(InvoiceStatus.RECEIVED);
         assertThat(capacityAllocationService.getSnapshot(poLineId).reservedQty()).isEqualByComparingTo("0.0000");
+    }
+
+    @Test
+    @DisplayName("startMatching & completeMatching: chuyển RECEIVED -> MATCHING -> EXCEPTION kèm lý do")
+    void startAndCompleteMatchingWithExceptions_transitionsToException() {
+        Supplier supplier = createSupplier();
+        Invoice invoice = createInvoice(supplier.getId(), null, new BigDecimal("15.0000"));
+        UUID invoiceId = invoice.getId();
+
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        tx.executeWithoutResult(status -> {
+            InvoiceLifecycleSnapshot started = invoiceLifecycleApi.startMatching(invoiceId);
+            assertThat(started.status()).isEqualTo(InvoiceStatus.MATCHING);
+            InvoiceLifecycleSnapshot completed = invoiceLifecycleApi.completeMatching(
+                    invoiceId,
+                    true,
+                    "Lệch đơn giá vượt ngưỡng cho phép"
+            );
+            assertThat(completed.status()).isEqualTo(InvoiceStatus.EXCEPTION);
+        });
+
+        Invoice persisted = invoiceRepository.findById(invoiceId).orElseThrow();
+        assertThat(persisted.getStatus()).isEqualTo(InvoiceStatus.EXCEPTION);
+        assertThat(persisted.getStatusReason()).isEqualTo("Lệch đơn giá vượt ngưỡng cho phép");
     }
 
     @Test
@@ -174,7 +203,6 @@ class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerB
 
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
 
-        // Kịch bản A: BE-3 giữ chỗ thành công, nhưng BE-4 lỗi do matched_qty (50) > qty hóa đơn (30) -> rollback sạch
         assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
             invoiceLifecycleApi.startMatching(invoiceId);
             capacityAllocationService.reserve(poLineId, new BigDecimal("30.0000"), new BigDecimal("330000.0000"));
@@ -189,7 +217,6 @@ class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerB
         assertThat(afterFailureA.getLines().get(0).getMatchedQty()).isEqualByComparingTo("0.0000");
         assertThat(capacityAllocationService.getSnapshot(poLineId).reservedQty()).isEqualByComparingTo("0.0000");
 
-        // Kịch bản B: startMatching đã chạy nhưng BE-3 vượt hạn mức PO (150 > 100) -> rollback sạch, không kẹt MATCHING
         assertThatThrownBy(() -> tx.executeWithoutResult(status -> {
             invoiceLifecycleApi.startMatching(invoiceId);
             capacityAllocationService.reserve(poLineId, new BigDecimal("150.0000"), new BigDecimal("1650000.0000"));
@@ -199,9 +226,59 @@ class InvoicePhase3LockAndCoordinationIntegrationTest extends PostgresContainerB
         assertThat(afterFailureB.getStatus()).isEqualTo(InvoiceStatus.RECEIVED);
     }
 
+    @Test
+    @DisplayName("REQUIRES_NEW: startMatching đã commit nhưng bước sau lỗi -> abortMatching đưa về RECEIVED, không kẹt MATCHING")
+    void requiresNewStartMatching_whenDownstreamFails_abortMatchingPreventsStuckState() {
+        Supplier supplier = createSupplier();
+        PurchaseOrder po = createPo(supplier.getId(), new BigDecimal("100.0000"), new BigDecimal("10000.0000"));
+        UUID poLineId = po.getLines().get(0).getId();
+        Invoice invoice = createInvoice(supplier.getId(), poLineId, new BigDecimal("25.0000"));
+        UUID invoiceId = invoice.getId();
+
+        TransactionTemplate requiresNewTx = new TransactionTemplate(transactionManager);
+        requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        requiresNewTx.executeWithoutResult(status -> invoiceLifecycleApi.startMatching(invoiceId));
+        assertThat(invoiceRepository.findById(invoiceId).orElseThrow().getStatus()).isEqualTo(InvoiceStatus.MATCHING);
+
+        try {
+            requiresNewTx.executeWithoutResult(status -> {
+                throw new IllegalStateException("Simulated BE-5 failure after startMatching committed");
+            });
+        } catch (IllegalStateException ex) {
+            requiresNewTx.executeWithoutResult(status ->
+                    invoiceLifecycleApi.abortMatching(invoiceId, "Khôi phục sau lỗi: " + ex.getMessage())
+            );
+        }
+
+        Invoice recovered = invoiceRepository.findById(invoiceId).orElseThrow();
+        assertThat(recovered.getStatus()).isEqualTo(InvoiceStatus.RECEIVED);
+        assertThat(recovered.getStatusReason()).contains("Simulated BE-5 failure");
+
+        assertThatThrownBy(() -> requiresNewTx.executeWithoutResult(status ->
+                invoiceLifecycleApi.abortMatching(invoiceId, "Gọi sai trạng thái")
+        ))
+                .isInstanceOf(BusinessException.class)
+                .extracting("errorCode")
+                .isEqualTo(ErrorCode.INVALID_STATE_TRANSITION);
+    }
+
+    @Test
+    @DisplayName("DB constraint: matched_qty <= qty bị chặn trực tiếp ở tầng PostgreSQL")
+    void dbConstraint_rejectsMatchedQtyExceedingQty() {
+        Supplier supplier = createSupplier();
+        Invoice invoice = createInvoice(supplier.getId(), null, new BigDecimal("10.0000"));
+        UUID invoiceLineId = invoice.getLines().get(0).getId();
+
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "UPDATE invoice_line SET matched_qty = 10.0001 WHERE id = ?",
+                invoiceLineId
+        )).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
     private Supplier createSupplier() {
         String suffix = UUID.randomUUID().toString().substring(0, 6);
-        String randomTax = "03" + String.format("%08d", Math.abs(UUID.randomUUID().hashCode()) % 100_000_000);
+        String randomTax = "03" + String.format("%08d", Math.floorMod(UUID.randomUUID().hashCode(), 100_000_000));
         return supplierRepository.save(new Supplier("SUP-P3-" + suffix, "NCC Phase 3 " + suffix, randomTax, "TP. HCM"));
     }
 

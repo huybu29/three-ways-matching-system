@@ -32,4 +32,6 @@ public interface InvoiceLifecycleApi {
     InvoiceLifecycleSnapshot markVoid(UUID invoiceId, String reason);
 
     InvoiceLifecycleSnapshot resetToReceived(UUID invoiceId);
+
+    InvoiceLifecycleSnapshot abortMatching(UUID invoiceId, String reason);
 }

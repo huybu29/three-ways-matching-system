@@ -1,17 +1,20 @@
 package com.tmw.backend.purchaseorder.service;
 
+import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import com.tmw.backend.purchaseorder.api.PurchaseOrderApi;
-import com.tmw.backend.purchaseorder.api.PurchaseOrderInfo;
+
 import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
 import com.tmw.backend.audit.api.AuditContextHolder;
@@ -23,21 +26,20 @@ import com.tmw.backend.common.pagination.CursorCodec;
 import com.tmw.backend.common.pagination.CursorResponse;
 import com.tmw.backend.masterdata.api.SupplierApi;
 import com.tmw.backend.purchaseorder.PoStatus;
+import com.tmw.backend.purchaseorder.api.PoLineCandidateInfo;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderApi;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderInfo;
 import com.tmw.backend.purchaseorder.api.PurchaseOrderLineCreated;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderLineInfo;
 import com.tmw.backend.purchaseorder.dto.CreatePurchaseOrderRequest;
 import com.tmw.backend.purchaseorder.dto.PurchaseOrderLineRequest;
 import com.tmw.backend.purchaseorder.dto.PurchaseOrderResponse;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;
-import com.tmw.backend.purchaseorder.api.PurchaseOrderApi; 
-import com.tmw.backend.purchaseorder.api.PurchaseOrderLineInfo;
+
 import lombok.RequiredArgsConstructor;
-import java.util.Collection;
-import java.util.Optional;
-import java.time.LocalDate;
-import org.springframework.data.domain.PageRequest;
-import com.tmw.backend.purchaseorder.api.PoLineCandidateInfo;
+
 @Service
 @RequiredArgsConstructor
 public class PurchaseOrderService implements PurchaseOrderApi {
@@ -55,58 +57,68 @@ public class PurchaseOrderService implements PurchaseOrderApi {
             return body != null ? body.id() : null;
         }
     }
+
     @Override
-@Transactional(readOnly = true)
-public boolean existsById(UUID purchaseOrderId) {
-    return purchaseOrderRepository.existsById(purchaseOrderId);
-}
-@Override
-@Transactional(readOnly = true)
-public Optional<PurchaseOrderInfo> findById(UUID purchaseOrderId) {
-    return purchaseOrderRepository.findById(purchaseOrderId)
-            .map(po -> new PurchaseOrderInfo(
-                    po.getId(),
-                    po.getPoNumber(),
-                    po.getCurrency().name()
-            ));
-}
-@Override
-@Transactional(readOnly = true)
-public List<PurchaseOrderLineInfo> findLinesByIds(Collection<UUID> lineIds) {
-    if (lineIds == null || lineIds.isEmpty()) {
-        return List.of();
+    @Transactional(readOnly = true)
+    public boolean existsById(UUID purchaseOrderId) {
+        return purchaseOrderRepository.existsById(purchaseOrderId);
     }
-    return purchaseOrderRepository.findLinesWithPoByIds(lineIds).stream()
-            .map(line -> new PurchaseOrderLineInfo(
-                    line.getId(),
-                    line.getPurchaseOrder().getId(),
-                    line.getUnitPrice()
-            ))
-            .toList();
-}
-@Override
-@Transactional(readOnly = true)
-public List<PoLineCandidateInfo> searchOpenCandidates(
-        UUID poIdRef,
-        String poNumberRef,
-        UUID poLineHint,
-        UUID supplierId,
-        String itemCode,
-        LocalDate orderDateFrom,
-        LocalDate orderDateTo,
-        int limit
-) {
-    return purchaseOrderRepository.searchOpenCandidates(
-            poIdRef,
-            poNumberRef,
-            poLineHint,
-            supplierId,
-            itemCode,
-            orderDateFrom,
-            orderDateTo,
-            PageRequest.of(0, limit)
-    );
-}
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PurchaseOrderInfo> findById(UUID purchaseOrderId) {
+        return purchaseOrderRepository.findById(purchaseOrderId)
+                .map(po -> new PurchaseOrderInfo(
+                        po.getId(),
+                        po.getPoNumber(),
+                        po.getCurrency().name()
+                ));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PurchaseOrderLineInfo> findLinesByIds(Collection<UUID> lineIds) {
+        if (lineIds == null || lineIds.isEmpty()) {
+            return List.of();
+        }
+        return purchaseOrderRepository.findLinesWithPoByIds(lineIds).stream()
+                .map(line -> new PurchaseOrderLineInfo(
+                        line.getId(),
+                        line.getPurchaseOrder().getId(),
+                        line.getUnitPrice(),
+                        line.getOrderedQty(),
+                        line.getPurchaseOrder().getCurrency() != null
+                                ? line.getPurchaseOrder().getCurrency().name()
+                                : null,
+                        line.getVatRate()
+                ))
+                .toList();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PoLineCandidateInfo> searchOpenCandidates(
+            UUID poIdRef,
+            String poNumberRef,
+            UUID poLineHint,
+            UUID supplierId,
+            String itemCode,
+            LocalDate orderDateFrom,
+            LocalDate orderDateTo,
+            int limit
+    ) {
+        return purchaseOrderRepository.searchOpenCandidates(
+                poIdRef,
+                poNumberRef,
+                poLineHint,
+                supplierId,
+                itemCode,
+                orderDateFrom,
+                orderDateTo,
+                PageRequest.of(0, limit)
+        );
+    }
+
     @Transactional
     public PurchaseOrder createOrder(PurchaseOrder po) {
         PurchaseOrder savedPo = purchaseOrderRepository.saveAndFlush(po);

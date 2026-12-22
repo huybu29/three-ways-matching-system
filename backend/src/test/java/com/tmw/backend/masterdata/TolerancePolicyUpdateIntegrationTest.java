@@ -1,11 +1,9 @@
 package com.tmw.backend.masterdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.tmw.backend.masterdata.dto.TolerancePolicyRequest;
-import com.tmw.backend.masterdata.service.PolicySnapshot;
-import com.tmw.backend.masterdata.service.TolerancePolicyCatalog;
-import com.tmw.backend.testinfra.PostgresContainerBase;
-import com.tmw.backend.testinfra.TestFixtures;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.notNullValue;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -17,17 +15,19 @@ import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-
-import java.util.UUID;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tmw.backend.masterdata.dto.TolerancePolicyRequest;
+import com.tmw.backend.masterdata.service.PolicySnapshot;
+import com.tmw.backend.masterdata.service.TolerancePolicyCatalog;
+import com.tmw.backend.testinfra.PostgresContainerBase;
+import com.tmw.backend.testinfra.TestFixtures;
 
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -49,6 +49,7 @@ class TolerancePolicyUpdateIntegrationTest extends PostgresContainerBase {
 
     private UUID createPolicy(String category) throws Exception {
         String body = mockMvc.perform(post("/api/tolerance-policies")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request("P-" + TestFixtures.nextSeq(), category, "0.5000"))))
                 .andExpect(status().isCreated())

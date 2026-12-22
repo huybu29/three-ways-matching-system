@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -31,7 +32,15 @@ public class MatchingExceptionEvaluator {
 
     private final ExceptionFactoryService exceptionFactoryService;
     private final ToleranceExceptionEvaluator toleranceExceptionEvaluator;
-
+    public static final Set<ExceptionType> DEFAULT_AUTO_MATCH_CLOSABLE_TYPES = Set.of(
+        ExceptionType.MISSING_PO,
+        ExceptionType.NO_CANDIDATE_PO,
+        ExceptionType.MISSING_GRN,
+        ExceptionType.CAPACITY_EXCEEDED,
+        ExceptionType.QTY_VARIANCE,
+        ExceptionType.PRICE_VARIANCE,
+        ExceptionType.AMOUNT_VARIANCE
+);    
     @Transactional
     public List<MatchExceptionDto> evaluateLineCandidates(
             InvoiceInfo invoice,
@@ -76,7 +85,8 @@ public class MatchingExceptionEvaluator {
 
         List<MatchExceptionDto> lineExceptions = new ArrayList<>();
 
-        if (policy.requireGrn() && totalAvailableGrn.compareTo(requiredQty) < 0) {
+        boolean missingGrnRecorded = policy.requireGrn() && totalAvailableGrn.compareTo(requiredQty) < 0;
+        if (missingGrnRecorded) {
             MatchExceptionDto missingGrn = exceptionFactoryService.createOrGetOpen(
                     new CreateMatchExceptionCommand(
                             invoice.id(),
@@ -122,7 +132,8 @@ public class MatchingExceptionEvaluator {
                             totalAvailableGrn,
                             totalAvailableGrn.signum() > 0
                     ),
-                    policy
+                    policy,
+                    !missingGrnRecorded
             );
             lineExceptions.addAll(toleranceExceptions);
         }
@@ -131,11 +142,21 @@ public class MatchingExceptionEvaluator {
     }
 
     @Transactional
-    public int finalizeCleanInvoiceMatch(UUID invoiceId, UUID actorId) {
-        return exceptionFactoryService.autoCloseOpenExceptions(
-                invoiceId,
-                actorId,
-                "Tự động đóng ngoại lệ sau khi đối chiếu lại thành công"
-        );
-    }
+public int finalizeCleanInvoiceMatch(UUID invoiceId, UUID actorId) {
+    return finalizeCleanInvoiceMatch(invoiceId, actorId, DEFAULT_AUTO_MATCH_CLOSABLE_TYPES);
+}
+
+@Transactional
+public int finalizeCleanInvoiceMatch(
+        UUID invoiceId,
+        UUID actorId,
+        Set<ExceptionType> closableTypes
+) {
+    return exceptionFactoryService.autoCloseOpenExceptions(
+            invoiceId,
+            actorId,
+            "Tự động đóng ngoại lệ sau khi đối chiếu lại thành công",
+            closableTypes
+    );
+}
 }

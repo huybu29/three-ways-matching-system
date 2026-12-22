@@ -8,6 +8,16 @@ public record InvoiceLineInfo(
         Integer lineNo,
         String itemCode,
         BigDecimal unitPrice,
-        BigDecimal unmatchedQty
+        BigDecimal unmatchedQty,
+        BigDecimal vatRate
 ) {
+    public InvoiceLineInfo(
+            UUID id,
+            Integer lineNo,
+            String itemCode,
+            BigDecimal unitPrice,
+            BigDecimal unmatchedQty
+    ) {
+        this(id, lineNo, itemCode, unitPrice, unmatchedQty, null);
+    }
 }

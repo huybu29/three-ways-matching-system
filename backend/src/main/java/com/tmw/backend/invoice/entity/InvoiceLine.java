@@ -1,8 +1,14 @@
 package com.tmw.backend.invoice.entity;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Locale;
+import java.util.UUID;
+
 import com.tmw.backend.common.entity.BaseEntity;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -13,11 +19,6 @@ import jakarta.persistence.UniqueConstraint;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
-
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.Locale;
-import java.util.UUID;
 
 @Entity
 @Table(name = "invoice_line", uniqueConstraints = {
@@ -157,9 +158,13 @@ public class InvoiceLine extends BaseEntity {
     }
 
     private static BigDecimal requirePositive(BigDecimal value, String fieldName) {
-        if (value == null || value.compareTo(BigDecimal.ZERO) <= 0) {
+        if (value == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Trường " + fieldName + " phải lớn hơn 0");
         }
-        return value.setScale(4, RoundingMode.HALF_UP);
+        BigDecimal normalized = value.setScale(4, RoundingMode.HALF_UP);
+        if (normalized.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Trường " + fieldName + " phải lớn hơn 0");
+        }
+        return normalized;
     }
 }

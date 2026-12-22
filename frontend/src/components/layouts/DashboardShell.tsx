@@ -6,6 +6,7 @@ import {
   Building2,
   FileCheck2,
   FileSpreadsheet,
+  GitCompareArrows,
   LogOut,
   PackageCheck,
   Scale,
@@ -29,19 +30,25 @@ const NAV_ITEMS: NavItem[] = [
     href: '/purchase-orders',
     label: 'Đơn đặt hàng (PO)',
     icon: FileSpreadsheet,
-    roles: ['ADMIN', 'BUYER', 'MATCHER', 'APPROVER', 'ACCOUNTANT'],
+    roles: ['ADMIN',  'MATCHER', 'APPROVER'],
   },
   {
     href: '/goods-receipts',
     label: 'Phiếu nhập kho (GRN)',
     icon: PackageCheck,
-    roles: ['ADMIN', 'BUYER', 'MATCHER', 'ACCOUNTANT'],
+    roles: ['ADMIN',  'MATCHER'],
   },
   {
     href: '/invoices',
     label: 'Hóa đơn GTGT',
     icon: FileCheck2,
-    roles: ['ADMIN', 'ACCOUNTANT', 'MATCHER', 'APPROVER'],
+    roles: ['ADMIN',  'MATCHER', 'APPROVER'],
+  },
+  {
+    href: '/matching',
+    label: 'Matching Workspace',
+    icon: GitCompareArrows,
+    roles: ['ADMIN', 'MATCHER', 'APPROVER', 'POSTER', 'AUDITOR'],
   },
 ];
 

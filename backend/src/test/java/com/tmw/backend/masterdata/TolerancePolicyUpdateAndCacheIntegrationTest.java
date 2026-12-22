@@ -15,6 +15,7 @@ import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -33,8 +34,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import com.tmw.backend.identity.domain.AppUser;
 import com.tmw.backend.identity.domain.Role;
 import com.tmw.backend.identity.security.JwtTokenProvider;
+import com.tmw.backend.masterdata.api.ToleranceEvaluation;
 import com.tmw.backend.masterdata.config.PolicyCacheConfig;
-import com.tmw.backend.masterdata.service.ToleranceEvaluation;
 import com.tmw.backend.masterdata.service.ToleranceEvaluationService;
 import com.tmw.backend.masterdata.service.TolerancePolicyCatalog;
 
@@ -72,8 +73,11 @@ class TolerancePolicyUpdateAndCacheIntegrationTest {
     @Autowired
     private CacheManager cacheManager;
 
-    private String adminToken;
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
+    private String adminToken;
+    
     @BeforeEach
     void setUp() {
         AppUser user = AppUser.builder()
@@ -87,6 +91,24 @@ class TolerancePolicyUpdateAndCacheIntegrationTest {
                 UUID.fromString("11111111-1111-1111-1111-000000000022")
         );
         adminToken = "Bearer " + jwtTokenProvider.generateToken(user);
+        jdbcTemplate.update("""
+                INSERT INTO tolerance_policy (
+                    id, name, supplier_id, item_category, min_amount, max_amount,
+                    qty_tolerance_pct, price_tolerance_pct, amount_tolerance_abs,
+                    require_grn, is_default, is_active, version, created_at, updated_at
+                )
+                VALUES (
+                    ?, 'Chính sách 3-Way mặc định (test)', NULL, NULL, NULL, NULL,
+                    2.0000, 1.5000, 10000.0000,
+                    TRUE, TRUE, TRUE, 0, NOW(), NOW()
+                )
+                ON CONFLICT (id) DO NOTHING
+                """, DEFAULT_POLICY_ID);
+
+        Cache cache = cacheManager.getCache(PolicyCacheConfig.TOLERANCE_POLICIES);
+        if (cache != null) {
+            cache.clear();
+        }
     }
 
     @Test

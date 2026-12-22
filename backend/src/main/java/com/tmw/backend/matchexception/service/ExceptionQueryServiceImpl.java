@@ -1,5 +1,16 @@
 package com.tmw.backend.matchexception.service;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.Base64;
+import java.util.List;
+import java.util.UUID;
+
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.matchexception.api.CursorPageResponse;
@@ -8,16 +19,6 @@ import com.tmw.backend.matchexception.api.ExceptionType;
 import com.tmw.backend.matchexception.api.MatchExceptionDto;
 import com.tmw.backend.matchexception.entity.MatchException;
 import com.tmw.backend.matchexception.repository.MatchExceptionRepository;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.time.format.DateTimeParseException;
-import java.util.Base64;
-import java.util.List;
-import java.util.UUID;
 
 @Service
 @Transactional(readOnly = true)
@@ -45,13 +46,17 @@ public class ExceptionQueryServiceImpl implements ExceptionQueryService {
         Instant cursorCreatedAt = decodedCursor != null ? decodedCursor.createdAt() : null;
         UUID cursorId = decodedCursor != null ? decodedCursor.id() : null;
 
-        List<MatchException> rows = exceptionRepository.findPageByFiltersWithCursor(
-                status,
-                type,
-                cursorCreatedAt,
-                cursorId,
-                PageRequest.of(0, pageSize + 1)
-        );
+        PageRequest pageable = PageRequest.of(0, pageSize + 1);
+        List<MatchException> rows;
+        if (status == ExceptionStatus.OPEN) {
+            rows = (decodedCursor == null)
+                    ? exceptionRepository.findOpenFirstPage(type, pageable)
+                    : exceptionRepository.findOpenAfterCursor(type, decodedCursor.createdAt(), decodedCursor.id(), pageable);
+        } else {
+            rows = (decodedCursor == null)
+                    ? exceptionRepository.findFirstPageByFilters(status, type, pageable)
+                    : exceptionRepository.findAfterCursorByFilters(status, type, decodedCursor.createdAt(), decodedCursor.id(), pageable);
+        }
 
         boolean hasNext = rows.size() > pageSize;
         List<MatchException> pageItems = hasNext ? rows.subList(0, pageSize) : rows;
@@ -63,7 +68,7 @@ public class ExceptionQueryServiceImpl implements ExceptionQueryService {
         }
 
         List<MatchExceptionDto> dtos = pageItems.stream()
-                .map(this::toDto)
+                .map(MatchException::toDto)
                 .toList();
 
         return CursorPageResponse.of(dtos, nextCursor, hasNext);

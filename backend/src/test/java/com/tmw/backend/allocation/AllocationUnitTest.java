@@ -1,16 +1,19 @@
 package com.tmw.backend.allocation;
-
+import com.tmw.backend.allocation.api.BatchReservationResult;
+import com.tmw.backend.allocation.api.LineReservationResult;
+import com.tmw.backend.allocation.api.ReservationStatus;
 import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
 import com.tmw.backend.allocation.api.AllocationLineRequest;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
 import com.tmw.backend.allocation.api.PoLineCapacity;
+import com.tmw.backend.allocation.api.PoLineCapacityChanged;
 import com.tmw.backend.allocation.listener.PurchaseOrderLineCreatedListener;
 import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.allocation.service.CapacityAllocationServiceImpl;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.purchaseorder.api.PurchaseOrderLineCreated;
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -19,6 +22,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.CannotAcquireLockException;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -28,7 +32,6 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -43,15 +46,15 @@ class AllocationUnitTest {
     private ApplicationEventPublisher eventPublisher;
 
     @InjectMocks
-    private CapacityAllocationServiceImpl allocationService;
-
-    @InjectMocks
     private PurchaseOrderLineCreatedListener lineCreatedListener;
+
+    private SimpleMeterRegistry meterRegistry;
+    private CapacityAllocationServiceImpl allocationService;
 
     @BeforeEach
     void setUp() {
-        lenient().when(capacityRepository.saveAndFlush(any(PoLineCapacity.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
+        meterRegistry = new SimpleMeterRegistry();
+        allocationService = new CapacityAllocationServiceImpl(capacityRepository, eventPublisher, meterRegistry);
     }
 
     // ==================== 1. DOMAIN INVARIANTS (PoLineCapacity) ====================
@@ -102,7 +105,6 @@ class AllocationUnitTest {
         assertThatThrownBy(() -> capacity.reserve(new BigDecimal("31"), new BigDecimal("200000")))
                 .isInstanceOfSatisfying(AllocationCapacityExceededException.class, ex -> {
                     assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.ALLOCATION_CAPACITY_EXCEEDED);
-                    assertThat(ex.getCapacity()).isEqualTo(ex.getCurrentCapacity());
                     assertThat(ex.getCurrentCapacity().poLineId()).isEqualTo(poLineId);
                     assertThat(ex.getCurrentCapacity().remainingQty()).isEqualByComparingTo("30.0000");
                     assertThat(ex.getCurrentCapacity().remainingAmount()).isEqualByComparingTo("300000.0000");
@@ -146,37 +148,59 @@ class AllocationUnitTest {
                 .isInstanceOf(BusinessException.class);
     }
 
-    // ==================== 2. SERVICE (PESSIMISTIC LOCKING) ====================
+    // ==================== 2. SERVICE (PESSIMISTIC FOR UPDATE & METRICS) ====================
 
     @Test
-    void shouldReturnUpdatedSnapshotWhenPessimisticReserveSucceeds() {
+    void shouldReturnUpdatedSnapshotAndRecordTimerWhenReserveSucceeds() {
         UUID poLineId = UUID.randomUUID();
         PoLineCapacity entity = new PoLineCapacity(poLineId, new BigDecimal("100"), new BigDecimal("1000000"));
 
         when(capacityRepository.findByPoLineIdForUpdate(poLineId)).thenReturn(Optional.of(entity));
+        when(capacityRepository.saveAndFlush(entity)).thenReturn(entity);
 
         CapacitySnapshot snapshot = allocationService.reserve(poLineId, new BigDecimal("25"), new BigDecimal("250000"));
 
-        verify(capacityRepository).findByPoLineIdForUpdate(poLineId);
         assertThat(snapshot.reservedQty()).isEqualByComparingTo("25.0000");
         assertThat(snapshot.remainingQty()).isEqualByComparingTo("75.0000");
+        verify(eventPublisher).publishEvent(any(PoLineCapacityChanged.class));
+        assertThat(meterRegistry.get(CapacityAllocationServiceImpl.METRIC_RESERVE_DURATION).timer().count())
+                .isEqualTo(1);
+        assertThat(meterRegistry.get(CapacityAllocationServiceImpl.METRIC_CAPACITY_CONFLICT).counter().count())
+                .isZero();
     }
 
     @Test
-    void shouldThrowAllocationCapacityExceededWithCurrentCapacityWhenReserveExceedsRemaining() {
+    void shouldIncrementConflictCounterAndThrowWhenReserveExceedsLimit() {
         UUID poLineId = UUID.randomUUID();
-        PoLineCapacity entity = new PoLineCapacity(poLineId, new BigDecimal("100"), new BigDecimal("1000000"));
-        entity.reserve(new BigDecimal("90"), new BigDecimal("900000"));
+        PoLineCapacity currentEntity = new PoLineCapacity(poLineId, new BigDecimal("100"), new BigDecimal("1000000"));
+        currentEntity.reserve(new BigDecimal("90"), new BigDecimal("900000"));
 
-        when(capacityRepository.findByPoLineIdForUpdate(poLineId)).thenReturn(Optional.of(entity));
+        when(capacityRepository.findByPoLineIdForUpdate(poLineId)).thenReturn(Optional.of(currentEntity));
 
         assertThatThrownBy(() -> allocationService.reserve(poLineId, new BigDecimal("15"), new BigDecimal("150000")))
                 .isInstanceOfSatisfying(AllocationCapacityExceededException.class, ex -> {
-                    assertThat(ex.getCapacity()).isInstanceOf(CapacitySnapshot.class);
                     assertThat(ex.getCurrentCapacity().poLineId()).isEqualTo(poLineId);
                     assertThat(ex.getCurrentCapacity().reservedQty()).isEqualByComparingTo("90.0000");
                     assertThat(ex.getCurrentCapacity().remainingQty()).isEqualByComparingTo("10.0000");
                 });
+
+        assertThat(meterRegistry.get(CapacityAllocationServiceImpl.METRIC_CAPACITY_CONFLICT).counter().count())
+                .isEqualTo(1.0);
+        assertThat(meterRegistry.get(CapacityAllocationServiceImpl.METRIC_RESERVE_DURATION).timer().count())
+                .isEqualTo(1);
+    }
+
+    @Test
+    void shouldIncrementLockWaitCounterWhenCannotAcquireLock() {
+        UUID poLineId = UUID.randomUUID();
+        when(capacityRepository.findByPoLineIdForUpdate(poLineId))
+                .thenThrow(new CannotAcquireLockException("lock_timeout"));
+
+        assertThatThrownBy(() -> allocationService.reserve(poLineId, BigDecimal.ONE, BigDecimal.TEN))
+                .isInstanceOf(CannotAcquireLockException.class);
+
+        assertThat(meterRegistry.get(CapacityAllocationServiceImpl.METRIC_LOCK_WAIT).counter().count())
+                .isEqualTo(1.0);
     }
 
     @Test
@@ -192,9 +216,9 @@ class AllocationUnitTest {
     @Test
     void shouldThrowInvalidStateTransitionWhenConfirmOrReleaseExceedsReserved() {
         UUID poLineId = UUID.randomUUID();
-        PoLineCapacity entity = new PoLineCapacity(poLineId, new BigDecimal("100"), new BigDecimal("1000000"));
+        PoLineCapacity currentEntity = new PoLineCapacity(poLineId, new BigDecimal("100"), new BigDecimal("1000000"));
 
-        when(capacityRepository.findByPoLineIdForUpdate(poLineId)).thenReturn(Optional.of(entity));
+        when(capacityRepository.findByPoLineIdForUpdate(poLineId)).thenReturn(Optional.of(currentEntity));
 
         assertThatThrownBy(() -> allocationService.confirm(poLineId, BigDecimal.TEN, BigDecimal.TEN))
                 .isInstanceOfSatisfying(BusinessException.class, ex ->
@@ -211,39 +235,45 @@ class AllocationUnitTest {
         PoLineCapacity entity = new PoLineCapacity(poLineId, new BigDecimal("100"), new BigDecimal("1000000"));
 
         when(capacityRepository.findByPoLineIdForUpdate(poLineId)).thenReturn(Optional.of(entity));
+        when(capacityRepository.saveAndFlush(entity)).thenReturn(entity);
 
         CapacitySnapshot snapshot = allocationService.addReceived(poLineId, new BigDecimal("45"), new BigDecimal("450000"));
 
         assertThat(snapshot.receivedQty()).isEqualByComparingTo("45.0000");
         assertThat(snapshot.receivedAmount()).isEqualByComparingTo("450000.0000");
+        verify(eventPublisher).publishEvent(any(PoLineCapacityChanged.class));
     }
 
     @Test
-    void shouldLockPoLinesInAscendingOrderInReserveBatchToPreventDeadlock() {
-        UUID smallerId = UUID.fromString("00000000-0000-0000-0000-000000000001");
-        UUID largerId = UUID.fromString("00000000-0000-0000-0000-000000000099");
+    void shouldSortIdsInReserveBatchAndPreserveInputResultOrder() {
+        UUID lineLow = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        UUID lineHigh = UUID.fromString("00000000-0000-0000-0000-000000000002");
 
-        PoLineCapacity capSmaller = new PoLineCapacity(smallerId, new BigDecimal("50"), new BigDecimal("500000"));
-        PoLineCapacity capLarger = new PoLineCapacity(largerId, new BigDecimal("50"), new BigDecimal("500000"));
+        PoLineCapacity capLow = new PoLineCapacity(lineLow, new BigDecimal("100"), new BigDecimal("1000"));
+        PoLineCapacity capHigh = new PoLineCapacity(lineHigh, new BigDecimal("100"), new BigDecimal("1000"));
 
-        when(capacityRepository.findAllByPoLineIdInForUpdate(List.of(smallerId, largerId)))
-                .thenReturn(List.of(capSmaller, capLarger));
+        when(capacityRepository.findAllByPoLineIdInForUpdate(List.of(lineLow, lineHigh)))
+                .thenReturn(List.of(capLow, capHigh));
 
-        // Truyền ngược thứ tự (largerId trước, smallerId sau)
-        List<CapacitySnapshot> results = allocationService.reserveBatch(List.of(
-                new AllocationLineRequest(largerId, new BigDecimal("10"), new BigDecimal("100000")),
-                new AllocationLineRequest(smallerId, new BigDecimal("5"), new BigDecimal("50000"))
+        BatchReservationResult batchResult = allocationService.reserveBatch(List.of(
+                new AllocationLineRequest(lineHigh, new BigDecimal("20"), new BigDecimal("200"), false),
+                new AllocationLineRequest(lineLow, new BigDecimal("10"), new BigDecimal("100"), false)
         ));
 
-        // Repository phải được gọi khóa theo thứ tự tăng dần [smallerId, largerId]
-        verify(capacityRepository).findAllByPoLineIdInForUpdate(List.of(smallerId, largerId));
-
-        // Kết quả trả về vẫn giữ đúng thứ tự input ban đầu [largerId, smallerId]
+        assertThat(batchResult.allSucceeded()).isTrue();
+        List<LineReservationResult> results = batchResult.results();
         assertThat(results).hasSize(2);
-        assertThat(results.get(0).poLineId()).isEqualTo(largerId);
-        assertThat(results.get(0).reservedQty()).isEqualByComparingTo("10.0000");
-        assertThat(results.get(1).poLineId()).isEqualTo(smallerId);
-        assertThat(results.get(1).reservedQty()).isEqualByComparingTo("5.0000");
+
+        assertThat(results.get(0).poLineId()).isEqualTo(lineHigh);
+        assertThat(results.get(0).status()).isEqualTo(ReservationStatus.RESERVED);
+        assertThat(results.get(0).currentCapacity().reservedQty()).isEqualByComparingTo("20.0000");
+
+        assertThat(results.get(1).poLineId()).isEqualTo(lineLow);
+        assertThat(results.get(1).status()).isEqualTo(ReservationStatus.RESERVED);
+        assertThat(results.get(1).currentCapacity().reservedQty()).isEqualByComparingTo("10.0000");
+
+        verify(capacityRepository).findAllByPoLineIdInForUpdate(List.of(lineLow, lineHigh));
+        verify(capacityRepository).flush();
     }
 
     // ==================== 3. EVENT LISTENER (PurchaseOrderLineCreatedListener) ====================

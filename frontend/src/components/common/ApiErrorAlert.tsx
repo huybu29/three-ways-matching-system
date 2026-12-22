@@ -35,6 +35,33 @@ export function ApiErrorAlert({
               <span>Mã chứng từ hoặc định danh tài nguyên đã tồn tại. Vui lòng đổi mã khác.</span>
             </div>
           );
+        case 'ALLOCATION_CAPACITY_EXCEEDED':
+          return (
+            <div className="mt-2 rounded bg-rose-950/60 p-2 text-rose-200">
+              Hạn mức dòng đơn đặt hàng (PO line) không đủ để giữ chỗ. Hãy điều chỉnh lại số lượng phân bổ hoặc tải lại hạn mức mới nhất.
+            </div>
+          );
+        case 'LOCK_CONFLICT':
+        case 'DEADLOCK_DETECTED':
+          return (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded bg-amber-950/60 p-2 text-amber-200">
+              <span className="flex items-center gap-2">
+                <Clock className="h-4 w-4 shrink-0 text-amber-400" />
+                Giao dịch đang xung đột khóa dữ liệu đồng thời
+                {error.retryAfterSeconds ? ` (thử lại sau ${error.retryAfterSeconds}s)` : ''}.
+              </span>
+              {onRetryRequest && (
+                <button
+                  type="button"
+                  onClick={onRetryRequest}
+                  className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2.5 py-1 font-medium text-amber-200 hover:bg-amber-500/30"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Thử lại
+                </button>
+              )}
+            </div>
+          );
         case 'IDEMPOTENCY_IN_PROGRESS':
           return (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded bg-amber-950/60 p-2 text-amber-200">
@@ -101,6 +128,27 @@ export function ApiErrorAlert({
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Nạp ETag mới
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    if (error.status === 503 || error.status === 504 || error.code === 'DATABASE_TIMEOUT') {
+      return (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded bg-amber-950/60 p-2 text-amber-200">
+          <span>
+            Hệ thống xử lý cơ sở dữ liệu quá thời gian chờ
+            {error.retryAfterSeconds ? ` (thử lại sau ${error.retryAfterSeconds}s)` : ''}.
+          </span>
+          {onRetryRequest && (
+            <button
+              type="button"
+              onClick={onRetryRequest}
+              className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2.5 py-1 font-medium text-amber-200 hover:bg-amber-500/30"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Gửi lại yêu cầu
             </button>
           )}
         </div>

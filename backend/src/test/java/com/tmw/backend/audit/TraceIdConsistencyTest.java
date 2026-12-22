@@ -38,7 +38,7 @@ class TraceIdConsistencyTest {
         this.mockMvc = MockMvcBuilders
                 .standaloneSetup(new DummyTraceController())
                 .setControllerAdvice(new GlobalExceptionHandler())
-                .addFilters(new TraceIdFilter(), new AuditRequestContextFilter())
+                .addFilters(new TraceIdFilter(), new AuditRequestContextFilter(() -> "ANONYMOUS"))
                 .build();
     }
 

@@ -7,9 +7,7 @@ let startPromise: Promise<unknown> | null = null;
 
 export function ensureMockWorkerStarted() {
   if (!startPromise) {
-    startPromise = worker.start({
-      onUnhandledRequest: 'bypass',
-    });
+    startPromise = worker.start();
   }
   return startPromise;
 }

@@ -22,9 +22,13 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
 import com.tmw.backend.allocation.api.AllocationLineRequest;
+import com.tmw.backend.allocation.api.BatchReservationResult;
 import com.tmw.backend.allocation.api.CapacityAllocationService;
+import com.tmw.backend.allocation.api.LineReservationResult;
+import com.tmw.backend.allocation.api.ReleaseResult;
+import com.tmw.backend.allocation.api.ReleaseStatus;
+import com.tmw.backend.allocation.api.ReservationStatus;
 import com.tmw.backend.audit.api.AuditContextHolder;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.enums.CurrencyCode;
@@ -34,14 +38,20 @@ import com.tmw.backend.common.etag.IfMatchContext;
 import com.tmw.backend.common.pagination.CursorCodec;
 import com.tmw.backend.common.pagination.CursorResponse;
 import com.tmw.backend.common.pagination.PageMeta;
-import com.tmw.backend.goodsreceipt.entity.GoodsReceipt;
-import com.tmw.backend.goodsreceipt.entity.GoodsReceiptLine;
-import com.tmw.backend.goodsreceipt.repository.GoodsReceiptRepository;
+import com.tmw.backend.goodsreceipt.api.GoodsReceiptApi;
+import com.tmw.backend.goodsreceipt.api.GoodsReceiptLineInfo;
 import com.tmw.backend.identity.api.AuthenticatedUser;
+import com.tmw.backend.invoice.api.InvoiceApi;
+import com.tmw.backend.invoice.api.InvoiceInfo;
+import com.tmw.backend.invoice.api.InvoiceLifecycleApi;
+import com.tmw.backend.invoice.api.InvoiceLineAllocationRequest;
+import com.tmw.backend.invoice.api.InvoiceLineInfo;
 import com.tmw.backend.invoice.api.InvoiceStatus;
-import com.tmw.backend.invoice.entity.Invoice;
-import com.tmw.backend.invoice.entity.InvoiceLine;
-import com.tmw.backend.invoice.repository.InvoiceRepository;
+import com.tmw.backend.masterdata.api.TaxCheckApi;
+import com.tmw.backend.masterdata.api.ToleranceEvaluation;
+import com.tmw.backend.masterdata.api.ToleranceEvaluationApi;
+import com.tmw.backend.masterdata.api.TolerancePolicyApi;
+import com.tmw.backend.masterdata.api.TolerancePolicyInfo;
 import com.tmw.backend.matching.api.AllocationState;
 import com.tmw.backend.matching.api.MatchLifecycleApi;
 import com.tmw.backend.matching.api.MatchProposal;
@@ -56,41 +66,56 @@ import com.tmw.backend.matching.entity.Match;
 import com.tmw.backend.matching.entity.MatchLine;
 import com.tmw.backend.matching.repository.ManualMatchQueryRepository;
 import com.tmw.backend.matching.repository.MatchProposalRepository;
+import com.tmw.backend.matching.variance.ToleranceExceptionEvaluator;
+import com.tmw.backend.matching.variance.ToleranceExceptionEvaluator.LinePolicyCheckInput;
 import com.tmw.backend.matching.variance.VarianceCalculator;
 import com.tmw.backend.matching.variance.VarianceResult;
-import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
-import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
-import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderApi;
+import com.tmw.backend.purchaseorder.api.PurchaseOrderLineInfo;
 
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 
-/**
- * Service owned by BE-6 for Phase 3 manual matching and cancellation workflows:
- * - POST /api/matches (source = MANUAL, reserves PO capacity in ascending po_line_id order)
- * - GET /api/matches (filter by status, invoice_id, cursor pagination)
- * - GET /api/matches/{matchId} (with ETag)
- * - POST /api/matches/{matchId}/cancel (If-Match, releases PO capacity to RELEASED, resets Invoice to RECEIVED)
- */
 @Service
 @RequiredArgsConstructor
 public class ManualMatchService {
 
     private static final Sort LIST_ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
+    private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(4, RoundingMode.HALF_UP);
     private static final BigDecimal AMOUNT_ROUNDING_TOLERANCE = new BigDecimal("0.0100");
     private static final String DEFAULT_CANCEL_REASON = "Hủy đề xuất đối chiếu theo yêu cầu người dùng";
 
     private final MatchProposalRepository matchProposalRepository;
     private final ManualMatchQueryRepository manualMatchQueryRepository;
-    private final InvoiceRepository invoiceRepository;
-    private final PurchaseOrderRepository purchaseOrderRepository;
-    private final GoodsReceiptRepository goodsReceiptRepository;
+    private final InvoiceApi invoiceApi;
+    private final InvoiceLifecycleApi invoiceLifecycleApi;
+    private final PurchaseOrderApi purchaseOrderApi;
+    private final GoodsReceiptApi goodsReceiptApi;
     private final CapacityAllocationService capacityAllocationService;
     private final MatchLifecycleApi matchLifecycleApi;
     private final VarianceCalculator varianceCalculator;
+    private final ToleranceEvaluationApi toleranceEvaluationApi;
+    private final TolerancePolicyApi tolerancePolicyApi;
+    private final ToleranceExceptionEvaluator toleranceExceptionEvaluator;
+    private final TaxCheckApi taxCheckApi;
+
+    private record EvaluatedMatchLine(
+            UUID invoiceLineId,
+            UUID poId,
+            UUID poLineId,
+            BigDecimal invoiceQty,
+            BigDecimal referenceQty,
+            BigDecimal invoiceUnitPrice,
+            BigDecimal poUnitPrice,
+            BigDecimal grnQty,
+            boolean grnPresent,
+            VarianceResult variance,
+            ToleranceEvaluation evaluation
+    ) {
+    }
 
     @Transactional(rollbackFor = Exception.class)
-    @Audited(action = "CREATE", entityType = "MATCH")
+    @Audited(action = "CREATE", entityType = "MATCH", entityId = "#result.id()")
     public MatchProposalResponse createManualMatch(ManualMatchRequest request) {
         if (request == null || request.invoiceId() == null || request.allocations() == null || request.allocations().isEmpty()) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Dữ liệu tạo đối chiếu thủ công không hợp lệ");
@@ -98,27 +123,28 @@ public class ManualMatchService {
 
         UUID actorId = requireCurrentUserId();
 
-        Invoice invoice = invoiceRepository.findWithLinesById(request.invoiceId())
-                .orElseThrow(() -> new BusinessException(
-                        ErrorCode.NOT_FOUND,
-                        "Không tìm thấy hóa đơn: " + request.invoiceId()
-                ));
+     var lockedInvoice = invoiceLifecycleApi.lockForMatching(request.invoiceId());
+     InvoiceInfo invoice = invoiceApi.findById(lockedInvoice.invoiceId())
+             .orElseThrow(() -> new BusinessException(
+                     ErrorCode.NOT_FOUND,
+                     "Không tìm thấy hóa đơn: " + request.invoiceId()
+             ));
 
-        validateInvoiceEligibility(invoice);
+     validateInvoiceEligibility(invoice);
 
-        Map<UUID, InvoiceLine> invoiceLinesById = invoice.getLines().stream()
-                .collect(Collectors.toMap(InvoiceLine::getId, Function.identity()));
+        Map<UUID, InvoiceLineInfo> invoiceLinesById = invoiceApi.findLinesByInvoiceId(invoice.id()).stream()
+                .collect(Collectors.toMap(InvoiceLineInfo::id, Function.identity()));
 
         Set<UUID> poLineIds = new HashSet<>();
         Set<String> seenPairs = new HashSet<>();
         Map<UUID, BigDecimal> requestedQtyPerInvoiceLine = new HashMap<>();
 
         for (ManualAllocationLineRequest alloc : request.allocations()) {
-            InvoiceLine invLine = invoiceLinesById.get(alloc.invoiceLineId());
+            InvoiceLineInfo invLine = invoiceLinesById.get(alloc.invoiceLineId());
             if (invLine == null) {
                 throw new BusinessException(
                         ErrorCode.VALIDATION_ERROR,
-                        "Dòng hóa đơn (invoice_line_id=" + alloc.invoiceLineId() + ") không thuộc hóa đơn " + invoice.getId()
+                        "Dòng hóa đơn (invoice_line_id=" + alloc.invoiceLineId() + ") không thuộc hóa đơn " + invoice.id()
                 );
             }
             String pairKey = alloc.invoiceLineId() + ":" + alloc.poLineId();
@@ -137,8 +163,8 @@ public class ManualMatchService {
         }
 
         for (Map.Entry<UUID, BigDecimal> entry : requestedQtyPerInvoiceLine.entrySet()) {
-            InvoiceLine invLine = invoiceLinesById.get(entry.getKey());
-            BigDecimal remainingOnInvLine = invLine.getUnmatchedQty();
+            InvoiceLineInfo invLine = invoiceLinesById.get(entry.getKey());
+            BigDecimal remainingOnInvLine = invLine.unmatchedQty();
             if (entry.getValue().compareTo(remainingOnInvLine) > 0) {
                 throw new BusinessException(
                         ErrorCode.VALIDATION_ERROR,
@@ -146,14 +172,14 @@ public class ManualMatchService {
                                 "Tổng số lượng ghép (%s) vượt quá số lượng chưa đối chiếu (%s) của dòng hóa đơn %s",
                                 entry.getValue().toPlainString(),
                                 remainingOnInvLine.toPlainString(),
-                                invLine.getId()
+                                invLine.id()
                         )
                 );
             }
         }
 
-        Map<UUID, PurchaseOrderLine> poLinesById = purchaseOrderRepository.findLinesWithPoByIds(poLineIds).stream()
-                .collect(Collectors.toMap(PurchaseOrderLine::getId, Function.identity()));
+        Map<UUID, PurchaseOrderLineInfo> poLinesById = purchaseOrderApi.findLinesByIds(poLineIds).stream()
+                .collect(Collectors.toMap(PurchaseOrderLineInfo::id, Function.identity()));
 
         for (UUID poLineId : poLineIds) {
             if (!poLinesById.containsKey(poLineId)) {
@@ -164,12 +190,15 @@ public class ManualMatchService {
             }
         }
 
-        Map<UUID, GoodsReceiptLine> grnLinesById = loadReferencedGrnLines(request.allocations(), poLinesById);
+        Map<UUID, GoodsReceiptLineInfo> grnLinesById = loadReferencedGrnLines(request.allocations(), poLinesById);
 
         boolean defaultRequireGrn = Boolean.TRUE.equals(request.requireGrn());
         List<AllocationLineRequest> batchReserveItems = new ArrayList<>(request.allocations().size());
+        List<EvaluatedMatchLine> evaluatedLines = new ArrayList<>(request.allocations().size());
+        List<TaxCheckApi.LineVat> lineVats = new ArrayList<>(request.allocations().size());
+
         Match match = new Match(
-                invoice.getId(),
+                invoice.id(),
                 MatchSource.MANUAL,
                 null,
                 BigDecimal.ONE,
@@ -177,12 +206,11 @@ public class ManualMatchService {
         );
 
         for (ManualAllocationLineRequest alloc : request.allocations()) {
-            InvoiceLine invLine = invoiceLinesById.get(alloc.invoiceLineId());
-            PurchaseOrderLine poLine = poLinesById.get(alloc.poLineId());
-            PurchaseOrder po = poLine.getPurchaseOrder();
-            CurrencyCode poCurrency = CurrencyCode.valueOf(po.getCurrency().name());
+            InvoiceLineInfo invLine = invoiceLinesById.get(alloc.invoiceLineId());
+            PurchaseOrderLineInfo poLine = poLinesById.get(alloc.poLineId());
+            CurrencyCode poCurrency = CurrencyCode.valueOf(poLine.currencyCode());
 
-            GoodsReceiptLine grnLine = null;
+            GoodsReceiptLineInfo grnLine = null;
             if (alloc.grnLineId() != null) {
                 grnLine = grnLinesById.get(alloc.grnLineId());
                 if (grnLine == null) {
@@ -191,10 +219,10 @@ public class ManualMatchService {
                             "Không tìm thấy dòng phiếu nhập kho (grn_line_id): " + alloc.grnLineId()
                     );
                 }
-                if (!poLine.getId().equals(grnLine.getPoLineId())) {
+                if (!poLine.id().equals(grnLine.poLineId())) {
                     throw new BusinessException(
                             ErrorCode.VALIDATION_ERROR,
-                            String.format("Dòng GRN %s không thuộc dòng PO %s", alloc.grnLineId(), poLine.getId())
+                            String.format("Dòng GRN %s không thuộc dòng PO %s", alloc.grnLineId(), poLine.id())
                     );
                 }
             }
@@ -203,14 +231,14 @@ public class ManualMatchService {
             MatchType matchType = alloc.grnLineId() != null ? MatchType.THREE_WAY : MatchType.TWO_WAY;
 
             MatchLine matchLine = new MatchLine(
-                    invLine.getId(),
-                    po.getId(),
-                    poLine.getId(),
+                    invLine.id(),
+                    poLine.purchaseOrderId(),
+                    poLine.id(),
                     alloc.grnLineId(),
                     matchType,
                     normQty,
-                    invLine.getUnitPrice(),
-                    poLine.getUnitPrice()
+                    invLine.unitPrice(),
+                    poLine.unitPrice()
             );
 
             if (alloc.amount() != null) {
@@ -222,55 +250,100 @@ public class ManualMatchService {
                                     "Giá trị phân bổ amount (%s) không khớp với qty * unit_price (%s) cho dòng hóa đơn %s",
                                     submittedAmount.toPlainString(),
                                     matchLine.getMatchedAmount().toPlainString(),
-                                    invLine.getId()
+                                    invLine.id()
                             )
                     );
                 }
             }
 
-            BigDecimal referenceQty = grnLine != null ? grnLine.getReceivedQty() : poLine.getOrderedQty();
+            boolean grnPresent = grnLine != null;
+            BigDecimal grnQty = grnPresent ? grnLine.receivedQty() : ZERO;
+            BigDecimal referenceQty = grnPresent ? grnLine.receivedQty() : poLine.orderedQty();
+
             VarianceResult variance = varianceCalculator.calculate(
                     normQty,
                     referenceQty,
-                    invLine.getUnitPrice(),
-                    poLine.getUnitPrice(),
-                    invoice.getCurrency(),
+                    invLine.unitPrice(),
+                    poLine.unitPrice(),
+                    invoice.currency(),
                     poCurrency
             );
-            boolean exactPriceAndQty = variance.priceVariance().signum() == 0 && variance.qtyVariance().signum() <= 0;
-            matchLine.applyVariance(variance, exactPriceAndQty);
+
+            BigDecimal documentAmount = invoice.total() != null ? invoice.total() : matchLine.getMatchedAmount();
+            ToleranceEvaluation evaluation = toleranceEvaluationApi.evaluate(
+                    invoice.supplierId(),
+                    null,
+                    documentAmount,
+                    variance.qtyVariancePct(),
+                    variance.priceVariancePct(),
+                    variance.amountVariance(),
+                    grnPresent
+            );
+
+            if (match.getTolerancePolicyId() == null && evaluation.policyId() != null) {
+                match.assignTolerancePolicy(evaluation.policyId());
+            }
+
+            matchLine.applyVariance(variance, evaluation.withinTolerance());
             matchLine.assignConfidenceScore(BigDecimal.ONE);
             match.addLine(matchLine);
 
+            evaluatedLines.add(new EvaluatedMatchLine(
+                    invLine.id(),
+                    poLine.purchaseOrderId(),
+                    poLine.id(),
+                    normQty,
+                    referenceQty,
+                    invLine.unitPrice(),
+                    poLine.unitPrice(),
+                    grnQty,
+                    grnPresent,
+                    variance,
+                    evaluation
+            ));
+
+            lineVats.add(new TaxCheckApi.LineVat(
+                    invLine.id(),
+                    poLine.id(),
+                    invLine.vatRate(),
+                    poLine.vatRate()
+            ));
+
             boolean lineRequireGrn = defaultRequireGrn || alloc.grnLineId() != null;
             batchReserveItems.add(new AllocationLineRequest(
-                    poLine.getId(),
+                    poLine.id(),
                     matchLine.getMatchedQty(),
-                    matchLine.getMatchedAmount(),
+                    poLineAmount(matchLine.getMatchedQty(), poLine.unitPrice()),
                     lineRequireGrn
             ));
         }
 
-        // Giữ chỗ hạn mức qua BE-3 theo thứ tự po_line_id tăng dần (chống deadlock)
-        List<AllocationLineRequest> orderedReserveItems = batchReserveItems.stream()
-                .sorted(Comparator.comparing(AllocationLineRequest::poLineId))
+       
+       List<AllocationLineRequest> orderedReserveItems = batchReserveItems.stream()
+                .sorted(Comparator.comparing(item -> item.poLineId().toString()))
                 .toList();
-        try {
-            capacityAllocationService.reserveBatch(orderedReserveItems);
-        } catch (AllocationCapacityExceededException ex) {
-            throw BusinessException.capacityExceeded(ex.getMessage(), ex.getCurrentCapacity());
+        BatchReservationResult batchResult = capacityAllocationService.reserveBatch(orderedReserveItems);
+        if (!batchResult.allSucceeded()) {
+            LineReservationResult firstFailure = batchResult.failures().get(0);
+            if (firstFailure.status() == ReservationStatus.NOT_FOUND) {
+                throw new BusinessException(ErrorCode.NOT_FOUND, firstFailure.reason());
+            }
+            throw BusinessException.capacityExceeded(firstFailure.reason(), firstFailure.currentCapacity());
         }
 
         match.markReserved();
 
-        for (Map.Entry<UUID, BigDecimal> entry : requestedQtyPerInvoiceLine.entrySet()) {
-            invoiceLinesById.get(entry.getKey()).addMatchedQty(entry.getValue());
-        }
-        invoiceRepository.saveAndFlush(invoice);
+        List<InvoiceLineAllocationRequest> invoiceLineAllocations = requestedQtyPerInvoiceLine.entrySet().stream()
+                .sorted(Comparator.comparing(entry -> entry.getKey().toString()))
+                .map(entry -> new InvoiceLineAllocationRequest(entry.getKey(), entry.getValue()))
+                .toList();
+        invoiceLifecycleApi.reserveMatchedQuantities(invoice.id(), invoiceLineAllocations);
 
         Match saved = matchProposalRepository.saveAndFlush(match);
 
-        // Đồng bộ trạng thái hóa đơn sang MATCHED trong cùng transaction
+        recordToleranceExceptions(invoice.id(), saved.getId(), evaluatedLines);
+        recordTaxExceptions(invoice, saved.getId(), request.supplierTaxCode(), lineVats);
+
         matchLifecycleApi.markProposed(saved.getId());
 
         Match reloaded = matchProposalRepository.findWithLinesById(saved.getId()).orElse(saved);
@@ -377,27 +450,92 @@ public class ManualMatchService {
                 ? request.reason().trim()
                 : DEFAULT_CANCEL_REASON;
 
-        // Giải phóng hạn mức đã giữ qua BE-3 theo thứ tự po_line_id tăng dần (chống deadlock)
         if (match.getAllocationState() == AllocationState.RESERVED) {
             List<MatchLine> reservedLines = match.getLines().stream()
                     .filter(line -> line.getAllocationState() == AllocationState.RESERVED)
-                    .sorted(Comparator.comparing(MatchLine::getPoLineId))
+                    .sorted(Comparator.comparing((MatchLine line) -> line.getPoLineId().toString())
+                            .thenComparing(MatchLine::getId, Comparator.nullsLast(Comparator.comparing(UUID::toString))))
                     .toList();
 
             for (MatchLine line : reservedLines) {
-                capacityAllocationService.release(line.getPoLineId(), line.getMatchedQty(), line.getMatchedAmount());
+                ReleaseResult releaseResult = capacityAllocationService.releaseForMatchLine(line.getId());
+                if (releaseResult.status() == ReleaseStatus.NOT_FOUND) {
+                    throw new BusinessException(
+                            ErrorCode.NOT_FOUND,
+                            "Không tìm thấy dòng phân bổ đối chiếu (match_line): " + line.getId()
+                    );
+                }
+                if (releaseResult.status() == ReleaseStatus.SKIPPED_NOT_RESERVED
+                        && "ALLOCATED".equals(releaseResult.previousAllocationState())) {
+                    throw new BusinessException(
+                            ErrorCode.INVALID_STATE_TRANSITION,
+                            "Không thể hủy dòng đối chiếu đã hạch toán (ALLOCATED): " + line.getId()
+                    );
+                }
             }
             match.markReleased();
             matchProposalRepository.saveAndFlush(match);
         }
 
-        // Đồng bộ hủy Match -> CANCELLED và trả hóa đơn về RECEIVED trong cùng transaction
         MatchProposal cancelled = matchLifecycleApi.markCancelled(matchId, actorId, reason);
         return MatchProposalResponse.from(cancelled);
     }
 
-    private void validateInvoiceEligibility(Invoice invoice) {
-        InvoiceStatus status = invoice.getStatus();
+    private void recordToleranceExceptions(
+            UUID invoiceId,
+            UUID matchId,
+            List<EvaluatedMatchLine> evaluatedLines
+    ) {
+        Map<UUID, TolerancePolicyInfo> policyCache = new HashMap<>();
+        for (EvaluatedMatchLine ev : evaluatedLines) {
+            if (ev.evaluation().withinTolerance()) {
+                continue;
+            }
+            TolerancePolicyInfo policyInfo = ev.evaluation().policyId() == null
+                    ? null
+                    : policyCache.computeIfAbsent(
+                            ev.evaluation().policyId(),
+                            id -> tolerancePolicyApi.findInfoById(id).orElse(null)
+                    );
+            toleranceExceptionEvaluator.recordFromEvaluation(
+                    new LinePolicyCheckInput(
+                            invoiceId,
+                            ev.invoiceLineId(),
+                            ev.poId(),
+                            ev.poLineId(),
+                            matchId,
+                            ev.invoiceQty(),
+                            ev.referenceQty(),
+                            ev.invoiceUnitPrice(),
+                            ev.poUnitPrice(),
+                            ev.grnQty(),
+                            ev.grnQty(),
+                            ev.grnPresent()
+                    ),
+                    ev.variance(),
+                    ev.evaluation(),
+                    policyInfo,
+                    true
+            );
+        }
+    }
+
+    private void recordTaxExceptions(
+            InvoiceInfo invoice,
+            UUID matchId,
+            String requestTaxCode,
+            List<TaxCheckApi.LineVat> lineVats
+    ) {
+        String effectiveTaxCode = requestTaxCode != null ? requestTaxCode : invoice.supplierTaxCode();
+        if (effectiveTaxCode != null) {
+            taxCheckApi.checkAndRecord(invoice.id(), matchId, invoice.supplierId(), effectiveTaxCode, lineVats);
+        } else {
+            taxCheckApi.checkVatRatesAndRecord(invoice.id(), matchId, lineVats);
+        }
+    }
+
+    private void validateInvoiceEligibility(InvoiceInfo invoice) {
+        InvoiceStatus status = invoice.status();
         if (status == InvoiceStatus.POSTED
                 || status == InvoiceStatus.REJECTED
                 || status == InvoiceStatus.VOID
@@ -406,48 +544,40 @@ public class ManualMatchService {
                     ErrorCode.INVALID_STATE_TRANSITION,
                     String.format(
                             "Không thể tạo đối chiếu thủ công cho hóa đơn %s đang ở trạng thái %s",
-                            invoice.getId(), status
+                            invoice.id(), status
                     )
             );
         }
 
         boolean hasActiveMatch = matchProposalRepository.existsByInvoiceIdAndStatusIn(
-                invoice.getId(),
+                invoice.id(),
                 List.of(MatchStatus.PROPOSED, MatchStatus.APPROVED)
         );
         if (hasActiveMatch) {
             throw new BusinessException(
                     ErrorCode.INVALID_STATE_TRANSITION,
-                    "Hóa đơn " + invoice.getId() + " đã có một đề xuất đối chiếu đang hoạt động (PROPOSED/APPROVED)"
+                    "Hóa đơn " + invoice.id() + " đã có một đề xuất đối chiếu đang hoạt động (PROPOSED/APPROVED)"
             );
         }
     }
 
-    private Map<UUID, GoodsReceiptLine> loadReferencedGrnLines(
+    private Map<UUID, GoodsReceiptLineInfo> loadReferencedGrnLines(
             List<ManualAllocationLineRequest> allocations,
-            Map<UUID, PurchaseOrderLine> poLinesById
+            Map<UUID, PurchaseOrderLineInfo> poLinesById
     ) {
         Set<UUID> poIdsWithGrn = allocations.stream()
                 .filter(a -> a.grnLineId() != null)
                 .map(a -> poLinesById.get(a.poLineId()))
                 .filter(Objects::nonNull)
-                .map(poLine -> poLine.getPurchaseOrder().getId())
+                .map(PurchaseOrderLineInfo::purchaseOrderId)
                 .collect(Collectors.toSet());
 
         if (poIdsWithGrn.isEmpty()) {
             return Map.of();
         }
 
-        Map<UUID, GoodsReceiptLine> result = new HashMap<>();
-        for (UUID poId : poIdsWithGrn) {
-            List<GoodsReceipt> grns = goodsReceiptRepository.findAllByPurchaseOrderId(poId);
-            for (GoodsReceipt grn : grns) {
-                for (GoodsReceiptLine line : grn.getLines()) {
-                    result.put(line.getId(), line);
-                }
-            }
-        }
-        return result;
+        return goodsReceiptApi.findLinesByPurchaseOrderIds(poIdsWithGrn).stream()
+                .collect(Collectors.toMap(GoodsReceiptLineInfo::id, Function.identity()));
     }
 
     private static Map<String, Object> buildAuditSnapshot(Match match) {
@@ -474,5 +604,7 @@ public class ManualMatchService {
                 "Không tìm thấy thông tin người dùng đang đăng nhập để thực hiện đối chiếu"
         );
     }
+   private static BigDecimal poLineAmount(BigDecimal qty, BigDecimal poUnitPrice) {
+        return qty.multiply(poUnitPrice).setScale(4, RoundingMode.HALF_UP);
+    }
 }
-

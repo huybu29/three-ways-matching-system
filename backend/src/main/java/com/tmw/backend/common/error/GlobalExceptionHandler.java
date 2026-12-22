@@ -1,5 +1,6 @@
 package com.tmw.backend.common.error;
 
+import com.tmw.backend.common.filter.TraceIdFilter;
 import jakarta.persistence.LockTimeoutException;
 import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.PessimisticLockException;
@@ -7,18 +8,19 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
-import org.springframework.dao.CannotAcquireLockException;
-import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.orm.ObjectOptimisticLockingFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -26,9 +28,13 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 @Slf4j
@@ -37,13 +43,22 @@ public class GlobalExceptionHandler {
 
     private static final MediaType PROBLEM_JSON = MediaType.APPLICATION_PROBLEM_JSON;
     private static final String ERROR_TYPE_BASE = "https://api.example.com/errors/";
-    private static final String DEFAULT_RETRY_AFTER_SECONDS = "1";
+
+    private static final String SQLSTATE_LOCK_NOT_AVAILABLE = "55P03";
+    private static final String SQLSTATE_DEADLOCK_DETECTED = "40P01";
+    private static final String SQLSTATE_SERIALIZATION_FAILURE = "40001";
+    private static final String SQLSTATE_QUERY_CANCELED = "57014";
+
+    private static final int RETRY_AFTER_DEADLOCK_SECONDS = 1;
+    private static final int RETRY_AFTER_LOCK_SECONDS = 2;
+    private static final int RETRY_AFTER_TIMEOUT_SECONDS = 3;
 
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<ProblemDetailResponse> handleBusinessException(
             BusinessException ex, HttpServletRequest request
     ) {
         ErrorCode err = ex.getErrorCode();
+        String traceId = resolveTraceId(request);
         ProblemDetailResponse problem = ProblemDetailResponse.builder()
                 .type(buildTypeUri(err.getCode()))
                 .title(err.getDefaultTitle())
@@ -51,12 +66,12 @@ public class GlobalExceptionHandler {
                 .code(err.getCode())
                 .detail(ex.getMessage())
                 .instance(request.getRequestURI())
-                .traceId(resolveTraceId(request))
+                .traceId(traceId)
                 .errors(ex.getErrors())
                 .capacity(err == ErrorCode.ALLOCATION_CAPACITY_EXCEEDED ? ex.getCapacity() : null)
                 .build();
 
-        return buildResponse(err.getStatus(), problem);
+        return buildResponse(err.getStatus(), problem, traceId, null);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -113,6 +128,7 @@ public class GlobalExceptionHandler {
     ) {
         if ("If-Match".equalsIgnoreCase(ex.getHeaderName())) {
             ErrorCode err = ErrorCode.PRECONDITION_REQUIRED;
+            String traceId = resolveTraceId(request);
             ProblemDetailResponse problem = ProblemDetailResponse.builder()
                     .type(buildTypeUri(err.getCode()))
                     .title(err.getDefaultTitle())
@@ -120,9 +136,9 @@ public class GlobalExceptionHandler {
                     .code(err.getCode())
                     .detail("Thiếu header bắt buộc If-Match.")
                     .instance(request.getRequestURI())
-                    .traceId(resolveTraceId(request))
+                    .traceId(traceId)
                     .build();
-            return buildResponse(err.getStatus(), problem);
+            return buildResponse(err.getStatus(), problem, traceId, null);
         }
         return buildValidationResponse("Thiếu header bắt buộc: " + ex.getHeaderName(), null, request);
     }
@@ -132,6 +148,7 @@ public class GlobalExceptionHandler {
             Exception ex, HttpServletRequest request
     ) {
         ErrorCode err = ErrorCode.VERSION_CONFLICT;
+        String traceId = resolveTraceId(request);
         ProblemDetailResponse problem = ProblemDetailResponse.builder()
                 .type(buildTypeUri(err.getCode()))
                 .title(err.getDefaultTitle())
@@ -139,46 +156,59 @@ public class GlobalExceptionHandler {
                 .code(err.getCode())
                 .detail("Phiên bản tài nguyên đã thay đổi. Vui lòng tải lại dữ liệu mới nhất và thử lại.")
                 .instance(request.getRequestURI())
-                .traceId(resolveTraceId(request))
-                .build();
-
-        return buildResponse(err.getStatus(), problem);
-    }
-
-    @ExceptionHandler({
-            PessimisticLockException.class,
-            LockTimeoutException.class,
-            CannotAcquireLockException.class,
-            PessimisticLockingFailureException.class,
-            DeadlockLoserDataAccessException.class
-    })
-    public ResponseEntity<ProblemDetailResponse> handleLockAcquisitionFailure(
-            Exception ex, HttpServletRequest request
-    ) {
-        String traceId = resolveTraceId(request);
-        boolean isTimeout = isLockTimeout(ex);
-        ErrorCode err = isTimeout ? ErrorCode.LOCK_TIMEOUT : ErrorCode.LOCK_CONFLICT;
-
-        log.warn("Database lock failure [code={}, traceId={}, uri={}, exception={}]",
-                err.getCode(), traceId, request.getRequestURI(), ex.getClass().getSimpleName());
-
-        ProblemDetailResponse problem = ProblemDetailResponse.builder()
-                .type(buildTypeUri(err.getCode()))
-                .title(err.getDefaultTitle())
-                .status(err.getStatus().value())
-                .code(err.getCode())
-                .detail(isTimeout
-                        ? "Hết thời gian chờ khóa dữ liệu do tải đồng thời cao. Vui lòng thử lại sau."
-                        : "Phát hiện xung đột khóa hoặc deadlock khi cập nhật dữ liệu. Vui lòng thử lại.")
-                .instance(request.getRequestURI())
                 .traceId(traceId)
                 .build();
 
-        return ResponseEntity
-                .status(err.getStatus())
-                .header(HttpHeaders.RETRY_AFTER, DEFAULT_RETRY_AFTER_SECONDS)
-                .contentType(PROBLEM_JSON)
-                .body(problem);
+        return buildResponse(err.getStatus(), problem, traceId, null);
+    }
+
+    @ExceptionHandler({
+            PessimisticLockingFailureException.class,
+            PessimisticLockException.class,
+            LockTimeoutException.class,
+            QueryTimeoutException.class
+    })
+    public ResponseEntity<ProblemDetailResponse> handlePessimisticLockOrTimeout(
+            Exception ex, HttpServletRequest request
+    ) {
+        ResponseEntity<ProblemDetailResponse> mappedBySqlState = mapBySqlStateIfMatched(ex, request);
+        if (mappedBySqlState != null) {
+            return mappedBySqlState;
+        }
+
+        if (ex instanceof QueryTimeoutException) {
+            return buildLockErrorResponse(
+                    ErrorCode.DATABASE_TIMEOUT,
+                    "Truy vấn cơ sở dữ liệu vượt quá thời gian cho phép. Vui lòng thử lại sau.",
+                    RETRY_AFTER_TIMEOUT_SECONDS,
+                    null,
+                    ex,
+                    request
+            );
+        }
+
+        return buildLockErrorResponse(
+                ErrorCode.LOCK_CONFLICT,
+                "Tài nguyên đang được xử lý bởi giao dịch khác hoặc hết thời gian chờ khóa. Vui lòng thử lại.",
+                RETRY_AFTER_LOCK_SECONDS,
+                null,
+                ex,
+                request
+        );
+    }
+
+    @ExceptionHandler({CannotGetJdbcConnectionException.class, CannotCreateTransactionException.class})
+    public ResponseEntity<ProblemDetailResponse> handleConnectionPoolExhausted(
+            Exception ex, HttpServletRequest request
+    ) {
+        return buildLockErrorResponse(
+                ErrorCode.DATABASE_TIMEOUT,
+                "Hệ thống tạm thời quá tải kết nối cơ sở dữ liệu. Vui lòng thử lại sau.",
+                RETRY_AFTER_TIMEOUT_SECONDS,
+                findPostgresSqlState(ex),
+                ex,
+                request
+        );
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
@@ -186,6 +216,7 @@ public class GlobalExceptionHandler {
             NoResourceFoundException ex, HttpServletRequest request
     ) {
         ErrorCode err = ErrorCode.NOT_FOUND;
+        String traceId = resolveTraceId(request);
         ProblemDetailResponse problem = ProblemDetailResponse.builder()
                 .type(buildTypeUri(err.getCode()))
                 .title(err.getDefaultTitle())
@@ -193,10 +224,10 @@ public class GlobalExceptionHandler {
                 .code(err.getCode())
                 .detail("Không tìm thấy tài nguyên yêu cầu.")
                 .instance(request.getRequestURI())
-                .traceId(resolveTraceId(request))
+                .traceId(traceId)
                 .build();
 
-        return buildResponse(err.getStatus(), problem);
+        return buildResponse(err.getStatus(), problem, traceId, null);
     }
 
     @ExceptionHandler(AuthenticationException.class)
@@ -204,6 +235,7 @@ public class GlobalExceptionHandler {
             AuthenticationException ex, HttpServletRequest request
     ) {
         ErrorCode err = ErrorCode.UNAUTHORIZED;
+        String traceId = resolveTraceId(request);
         ProblemDetailResponse problem = ProblemDetailResponse.builder()
                 .type(buildTypeUri(err.getCode()))
                 .title(err.getDefaultTitle())
@@ -211,10 +243,10 @@ public class GlobalExceptionHandler {
                 .code(err.getCode())
                 .detail(ex.getMessage())
                 .instance(request.getRequestURI())
-                .traceId(resolveTraceId(request))
+                .traceId(traceId)
                 .build();
 
-        return buildResponse(err.getStatus(), problem);
+        return buildResponse(err.getStatus(), problem, traceId, null);
     }
 
     @ExceptionHandler({AccessDeniedException.class, DisabledException.class})
@@ -222,6 +254,7 @@ public class GlobalExceptionHandler {
             RuntimeException ex, HttpServletRequest request
     ) {
         ErrorCode err = ErrorCode.FORBIDDEN;
+        String traceId = resolveTraceId(request);
         ProblemDetailResponse problem = ProblemDetailResponse.builder()
                 .type(buildTypeUri(err.getCode()))
                 .title(err.getDefaultTitle())
@@ -229,16 +262,21 @@ public class GlobalExceptionHandler {
                 .code(err.getCode())
                 .detail(ex.getMessage())
                 .instance(request.getRequestURI())
-                .traceId(resolveTraceId(request))
+                .traceId(traceId)
                 .build();
 
-        return buildResponse(err.getStatus(), problem);
+        return buildResponse(err.getStatus(), problem, traceId, null);
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ProblemDetailResponse> handleUncaughtException(
             Exception ex, HttpServletRequest request
     ) {
+        ResponseEntity<ProblemDetailResponse> mappedLockError = mapBySqlStateIfMatched(ex, request);
+        if (mappedLockError != null) {
+            return mappedLockError;
+        }
+
         String traceId = resolveTraceId(request);
         log.error("Unhandled exception [traceId={}, uri={}]", traceId, request.getRequestURI(), ex);
 
@@ -252,7 +290,82 @@ public class GlobalExceptionHandler {
                 .traceId(traceId)
                 .build();
 
-        return buildResponse(HttpStatus.INTERNAL_SERVER_ERROR, problem);
+        return buildResponse(HttpStatus.INTERNAL_SERVER_ERROR, problem, traceId, null);
+    }
+
+    private ResponseEntity<ProblemDetailResponse> mapBySqlStateIfMatched(Throwable ex, HttpServletRequest request) {
+        String sqlState = findPostgresSqlState(ex);
+        if (sqlState == null) {
+            return null;
+        }
+        return switch (sqlState) {
+            case SQLSTATE_LOCK_NOT_AVAILABLE -> buildLockErrorResponse(
+                    ErrorCode.LOCK_CONFLICT,
+                    "Tài nguyên đang bị khóa bởi giao dịch khác. Vui lòng thử lại sau giây lát.",
+                    RETRY_AFTER_LOCK_SECONDS,
+                    sqlState,
+                    ex,
+                    request
+            );
+            case SQLSTATE_DEADLOCK_DETECTED, SQLSTATE_SERIALIZATION_FAILURE -> buildLockErrorResponse(
+                    ErrorCode.DEADLOCK_DETECTED,
+                    "Xung đột giao dịch đồng thời trên dữ liệu. Vui lòng gửi lại yêu cầu.",
+                    RETRY_AFTER_DEADLOCK_SECONDS,
+                    sqlState,
+                    ex,
+                    request
+            );
+            case SQLSTATE_QUERY_CANCELED -> buildLockErrorResponse(
+                    ErrorCode.DATABASE_TIMEOUT,
+                    "Thao tác cơ sở dữ liệu vượt quá giới hạn thời gian xử lý. Vui lòng thử lại sau.",
+                    RETRY_AFTER_TIMEOUT_SECONDS,
+                    sqlState,
+                    ex,
+                    request
+            );
+            default -> null;
+        };
+    }
+
+    private ResponseEntity<ProblemDetailResponse> buildLockErrorResponse(
+            ErrorCode err,
+            String detail,
+            int retryAfterSeconds,
+            String sqlState,
+            Throwable ex,
+            HttpServletRequest request
+    ) {
+        String traceId = resolveTraceId(request);
+        log.warn("Database lock/timeout mapped [traceId={}, uri={}, sqlState={}, exception={}, code={}, status={}]",
+                traceId, request.getRequestURI(), sqlState, ex.getClass().getSimpleName(),
+                err.getCode(), err.getStatus().value());
+
+        ProblemDetailResponse problem = ProblemDetailResponse.builder()
+                .type(buildTypeUri(err.getCode()))
+                .title(err.getDefaultTitle())
+                .status(err.getStatus().value())
+                .code(err.getCode())
+                .detail(detail)
+                .instance(request.getRequestURI())
+                .traceId(traceId)
+                .build();
+
+        return buildResponse(err.getStatus(), problem, traceId, retryAfterSeconds);
+    }
+
+    private String findPostgresSqlState(Throwable throwable) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = throwable;
+        while (current != null && visited.add(current)) {
+            if (current instanceof SQLException sqlEx) {
+                String state = sqlEx.getSQLState();
+                if (state != null && !state.isBlank()) {
+                    return state;
+                }
+            }
+            current = current.getCause();
+        }
+        return null;
     }
 
     private ResponseEntity<ProblemDetailResponse> buildValidationResponse(
@@ -261,6 +374,7 @@ public class GlobalExceptionHandler {
             HttpServletRequest request
     ) {
         ErrorCode err = ErrorCode.VALIDATION_ERROR;
+        String traceId = resolveTraceId(request);
         ProblemDetailResponse problem = ProblemDetailResponse.builder()
                 .type(buildTypeUri(err.getCode()))
                 .title(err.getDefaultTitle())
@@ -268,46 +382,41 @@ public class GlobalExceptionHandler {
                 .code(err.getCode())
                 .detail(detail)
                 .instance(request.getRequestURI())
-                .traceId(resolveTraceId(request))
+                .traceId(traceId)
                 .errors(fieldErrors)
                 .build();
 
-        return buildResponse(err.getStatus(), problem);
+        return buildResponse(err.getStatus(), problem, traceId, null);
     }
 
-    private ResponseEntity<ProblemDetailResponse> buildResponse(HttpStatus status, ProblemDetailResponse body) {
-        return ResponseEntity
+    private ResponseEntity<ProblemDetailResponse> buildResponse(
+            HttpStatus status,
+            ProblemDetailResponse body,
+            String traceId,
+            Integer retryAfterSeconds
+    ) {
+        ResponseEntity.BodyBuilder builder = ResponseEntity
                 .status(status)
                 .contentType(PROBLEM_JSON)
-                .body(body);
+                .header(TraceIdFilter.TRACE_ID_HEADER, traceId);
+
+        if (retryAfterSeconds != null && retryAfterSeconds > 0) {
+            builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(retryAfterSeconds));
+        }
+
+        return builder.body(body);
     }
 
     private String buildTypeUri(String code) {
         return ERROR_TYPE_BASE + code.toLowerCase(Locale.ROOT).replace('_', '-');
     }
 
-    private boolean isLockTimeout(Throwable ex) {
-        Throwable current = ex;
-        while (current != null) {
-            if (current instanceof LockTimeoutException) {
-                return true;
-            }
-            String msg = current.getMessage();
-            if (msg != null && (msg.toLowerCase(Locale.ROOT).contains("lock timeout")
-                    || msg.toLowerCase(Locale.ROOT).contains("canceling statement due to lock timeout"))) {
-                return true;
-            }
-            current = current.getCause();
-        }
-        return false;
-    }
-
     private String resolveTraceId(HttpServletRequest request) {
-        String traceId = MDC.get("traceId");
+        String traceId = MDC.get(TraceIdFilter.TRACE_ID_MDC_KEY);
         if (traceId != null && !traceId.isBlank()) {
             return traceId;
         }
-        String headerId = request.getHeader("X-Trace-Id");
-        return (headerId != null && !headerId.isBlank()) ? headerId : UUID.randomUUID().toString();
+        String headerId = request.getHeader(TraceIdFilter.TRACE_ID_HEADER);
+        return (headerId != null && !headerId.isBlank()) ? headerId.trim() : UUID.randomUUID().toString();
     }
 }

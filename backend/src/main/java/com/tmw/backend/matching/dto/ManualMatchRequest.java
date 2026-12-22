@@ -20,8 +20,19 @@ public record ManualMatchRequest(
         List<@Valid ManualAllocationLineRequest> allocations,
 
         @JsonProperty("require_grn")
-        Boolean requireGrn
+        Boolean requireGrn,
+
+        @JsonProperty("supplier_tax_code")
+        String supplierTaxCode
 ) {
+    public ManualMatchRequest(
+            UUID invoiceId,
+            List<ManualAllocationLineRequest> allocations,
+            Boolean requireGrn
+    ) {
+        this(invoiceId, allocations, requireGrn, null);
+    }
+
     public record ManualAllocationLineRequest(
             @NotNull(message = "Dòng hóa đơn (invoice_line_id) không được để trống")
             @JsonProperty("invoice_line_id")

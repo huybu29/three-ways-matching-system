@@ -1,0 +1,259 @@
+{
+  "info": {
+    "name": "03 - Matching (BE-5 & BE-6)",
+    "_postman_id": "3c7f19d0-2026-4a7e-9c11-000000000003",
+    "description": "Collection kiểm thử nhóm Matching: Auto-Match, Manual Match (1-n / n-1), List/Get với ETag, Cancel với If-Match, và lỗi 409 ALLOCATION_CAPACITY_EXCEEDED.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "accessToken", "value": "" },
+    { "key": "invoiceId", "value": "" },
+    { "key": "invoiceLineId", "value": "" },
+    { "key": "poLineId", "value": "" },
+    { "key": "poLineId2", "value": "" },
+    { "key": "grnLineId", "value": "" },
+    { "key": "matchId", "value": "" },
+    { "key": "matchEtag", "value": "" },
+    { "key": "autoMatchIdempotencyKey", "value": "" }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      { "key": "token", "value": "{{accessToken}}", "type": "string" }
+    ]
+  },
+  "item": [
+    {
+      "name": "1. Run Auto-Match (POST /api/invoices/{invoiceId}/match-runs)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.collectionVariables.set('autoMatchIdempotencyKey', pm.variables.replaceIn('{{$guid}}'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 201 Created', function () { pm.response.to.have.status(201); });",
+              "const etag = pm.response.headers.get('ETag');",
+              "if (etag) pm.collectionVariables.set('matchEtag', etag);",
+              "const body = pm.response.json();",
+              "const id = (body.match && body.match.id) || body.match_id || body.id;",
+              "if (id) pm.collectionVariables.set('matchId', id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{autoMatchIdempotencyKey}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/api/invoices/{{invoiceId}}/match-runs",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "invoices", "{{invoiceId}}", "match-runs"]
+        }
+      }
+    },
+    {
+      "name": "2. List Matches (GET /api/matches)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200 OK', function () { pm.response.to.have.status(200); });",
+              "const body = pm.response.json();",
+              "pm.test('Có mảng data và meta', function () {",
+              "  pm.expect(body).to.have.property('data').that.is.an('array');",
+              "  pm.expect(body).to.have.property('meta');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/matches?invoice_id={{invoiceId}}&limit=20",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "matches"],
+          "query": [
+            { "key": "invoice_id", "value": "{{invoiceId}}" },
+            { "key": "limit", "value": "20" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "3. Get Match Detail & Capture ETag",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200 OK', function () { pm.response.to.have.status(200); });",
+              "const etag = pm.response.headers.get('ETag');",
+              "pm.test('Có header ETag', function () { pm.expect(etag).to.be.a('string').and.not.empty; });",
+              "if (etag) pm.collectionVariables.set('matchEtag', etag);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/api/matches/{{matchId}}",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "matches", "{{matchId}}"]
+        }
+      }
+    },
+    {
+      "name": "4. Cancel Match - Missing If-Match (Expect 428)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Thiếu If-Match trả 428 PRECONDITION_REQUIRED', function () {",
+              "  pm.response.to.have.status(428);",
+              "  pm.expect(pm.response.json().code).to.eql('PRECONDITION_REQUIRED');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"Kiểm tra thiếu If-Match\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/matches/{{matchId}}/cancel",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "matches", "{{matchId}}", "cancel"]
+        }
+      }
+    },
+    {
+      "name": "5. Cancel Match with If-Match (Expect 200)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 200 OK', function () { pm.response.to.have.status(200); });",
+              "const etag = pm.response.headers.get('ETag');",
+              "if (etag) pm.collectionVariables.set('matchEtag', etag);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "If-Match", "value": "{{matchEtag}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"reason\": \"Hủy đề xuất để tạo ghép thủ công\"\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/matches/{{matchId}}/cancel",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "matches", "{{matchId}}", "cancel"]
+        }
+      }
+    },
+    {
+      "name": "6. Create Manual Match 1-n (POST /api/matches)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status 201 Created', function () { pm.response.to.have.status(201); });",
+              "const body = pm.response.json();",
+              "if (body.id) pm.collectionVariables.set('matchId', body.id);",
+              "const etag = pm.response.headers.get('ETag');",
+              "if (etag) pm.collectionVariables.set('matchEtag', etag);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"invoice_id\": \"{{invoiceId}}\",\n  \"require_grn\": false,\n  \"allocations\": [\n    {\n      \"invoice_line_id\": \"{{invoiceLineId}}\",\n      \"po_line_id\": \"{{poLineId}}\",\n      \"qty\": \"5.0000\"\n    },\n    {\n      \"invoice_line_id\": \"{{invoiceLineId}}\",\n      \"po_line_id\": \"{{poLineId2}}\",\n      \"qty\": \"5.0000\"\n    }\n  ]\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/matches",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "matches"]
+        }
+      }
+    },
+    {
+      "name": "7. Create Manual Match - Exceed Capacity (Expect 409)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('409 ALLOCATION_CAPACITY_EXCEEDED kèm capacity', function () {",
+              "  pm.response.to.have.status(409);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.code).to.eql('ALLOCATION_CAPACITY_EXCEEDED');",
+              "  pm.expect(body).to.have.property('capacity');",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"invoice_id\": \"{{invoiceId}}\",\n  \"require_grn\": false,\n  \"allocations\": [\n    {\n      \"invoice_line_id\": \"{{invoiceLineId}}\",\n      \"po_line_id\": \"{{poLineId}}\",\n      \"qty\": \"999999.0000\"\n    }\n  ]\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/api/matches",
+          "host": ["{{baseUrl}}"],
+          "path": ["api", "matches"]
+        }
+      }
+    }
+  ]
+}

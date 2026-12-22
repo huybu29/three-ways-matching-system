@@ -1,9 +1,7 @@
 package com.tmw.backend.approval.service;
 
 import java.math.BigDecimal;
-import java.time.LocalDate;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -18,18 +16,15 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import static org.mockito.Mockito.when;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
-import com.tmw.backend.common.enums.CurrencyCode;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.invoice.api.InvoiceApi;
+import com.tmw.backend.invoice.api.InvoiceInfo;
 import com.tmw.backend.invoice.api.InvoiceStatus;
-import com.tmw.backend.invoice.entity.Invoice;
-import com.tmw.backend.invoice.repository.InvoiceRepository;
 import com.tmw.backend.matchexception.api.ExceptionStatus;
 import com.tmw.backend.matchexception.api.ExceptionType;
-import com.tmw.backend.matchexception.entity.MatchException;
-import com.tmw.backend.matchexception.repository.MatchExceptionRepository;
+import com.tmw.backend.matchexception.api.MatchExceptionQueryApi;
 import com.tmw.backend.matching.api.AllocationState;
 import com.tmw.backend.matching.api.MatchLifecycleApi;
 import com.tmw.backend.matching.api.MatchProposal;
@@ -42,15 +37,15 @@ class ApprovalPreconditionCheckerUnitTest {
     @Mock
     private MatchLifecycleApi matchLifecycleApi;
     @Mock
-    private InvoiceRepository invoiceRepository;
+    private InvoiceApi invoiceApi;
     @Mock
-    private MatchExceptionRepository matchExceptionRepository;
+    private MatchExceptionQueryApi matchExceptionQueryApi;
 
     private ApprovalPreconditionChecker checker;
 
     @BeforeEach
     void setUp() {
-        checker = new ApprovalPreconditionChecker(matchLifecycleApi, invoiceRepository, matchExceptionRepository);
+        checker = new ApprovalPreconditionChecker(matchLifecycleApi, invoiceApi, matchExceptionQueryApi);
     }
 
     @Test
@@ -58,11 +53,11 @@ class ApprovalPreconditionCheckerUnitTest {
         UUID matchId = UUID.randomUUID();
         UUID invoiceId = UUID.randomUUID();
         MatchProposal proposal = sampleProposal(matchId, invoiceId, MatchStatus.PROPOSED);
-        Invoice invoice = sampleInvoice(invoiceId, InvoiceStatus.MATCHED);
+        InvoiceInfo invoice = sampleInvoice(invoiceId, InvoiceStatus.MATCHED);
 
         when(matchLifecycleApi.getMatch(matchId)).thenReturn(proposal);
-        when(invoiceRepository.findById(invoiceId)).thenReturn(Optional.of(invoice));
-        when(matchExceptionRepository.findAllByInvoiceIdAndStatus(invoiceId, ExceptionStatus.OPEN))
+        when(invoiceApi.findById(invoiceId)).thenReturn(Optional.of(invoice));
+        when(matchExceptionQueryApi.findTypesByInvoiceIdAndStatus(invoiceId, ExceptionStatus.OPEN))
                 .thenReturn(List.of());
 
         assertThatCode(() -> checker.assertCanApprove(matchId)).doesNotThrowAnyException();
@@ -73,18 +68,11 @@ class ApprovalPreconditionCheckerUnitTest {
         UUID matchId = UUID.randomUUID();
         UUID invoiceId = UUID.randomUUID();
         MatchProposal proposal = sampleProposal(matchId, invoiceId, MatchStatus.PROPOSED);
-        Invoice invoice = sampleInvoice(invoiceId, InvoiceStatus.EXCEPTION);
+        InvoiceInfo invoice = sampleInvoice(invoiceId, InvoiceStatus.EXCEPTION);
 
-        MatchException openEx = new MatchException(
-                invoiceId, null, null, matchId,
-                ExceptionType.PRICE_VARIANCE,
-                "Đơn giá hóa đơn vượt quá dung sai 5%",
-                Map.of("expected", "100000", "actual", "120000")
-        );
-
-        when(invoiceRepository.findById(invoiceId)).thenReturn(Optional.of(invoice));
-        when(matchExceptionRepository.findAllByInvoiceIdAndStatus(invoiceId, ExceptionStatus.OPEN))
-                .thenReturn(List.of(openEx));
+        when(invoiceApi.findById(invoiceId)).thenReturn(Optional.of(invoice));
+        when(matchExceptionQueryApi.findTypesByInvoiceIdAndStatus(invoiceId, ExceptionStatus.OPEN))
+                .thenReturn(List.of(ExceptionType.PRICE_VARIANCE));
 
         assertThatThrownBy(() -> checker.assertCanApprove(proposal))
                 .isInstanceOfSatisfying(BusinessException.class, ex -> {
@@ -108,9 +96,9 @@ class ApprovalPreconditionCheckerUnitTest {
     void shouldBlockApprovalWhenInvoiceCannotTransitionToApproved(InvoiceStatus invalidInvoiceStatus) {
         UUID invoiceId = UUID.randomUUID();
         MatchProposal proposal = sampleProposal(UUID.randomUUID(), invoiceId, MatchStatus.PROPOSED);
-        Invoice invoice = sampleInvoice(invoiceId, invalidInvoiceStatus);
+        InvoiceInfo invoice = sampleInvoice(invoiceId, invalidInvoiceStatus);
 
-        when(invoiceRepository.findById(invoiceId)).thenReturn(Optional.of(invoice));
+        when(invoiceApi.findById(invoiceId)).thenReturn(Optional.of(invoice));
 
         assertThatThrownBy(() -> checker.assertCanApprove(proposal))
                 .isInstanceOfSatisfying(BusinessException.class, ex ->
@@ -122,7 +110,7 @@ class ApprovalPreconditionCheckerUnitTest {
         UUID invoiceId = UUID.randomUUID();
         MatchProposal proposal = sampleProposal(UUID.randomUUID(), invoiceId, MatchStatus.PROPOSED);
 
-        when(invoiceRepository.findById(invoiceId)).thenReturn(Optional.empty());
+        when(invoiceApi.findById(invoiceId)).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> checker.assertCanApprove(proposal))
                 .isInstanceOfSatisfying(BusinessException.class, ex ->
@@ -136,14 +124,9 @@ class ApprovalPreconditionCheckerUnitTest {
         );
     }
 
-    private static Invoice sampleInvoice(UUID invoiceId, InvoiceStatus status) {
-        Invoice invoice = new Invoice(
-                UUID.randomUUID(), UUID.randomUUID(), "1C26TAA", "0000200",
-                LocalDate.of(2026, 12, 1), CurrencyCode.VND, UUID.randomUUID()
+    private static InvoiceInfo sampleInvoice(UUID invoiceId, InvoiceStatus status) {
+        return new InvoiceInfo(
+                invoiceId, UUID.randomUUID(), "1C26TAA", "0000200", status, UUID.randomUUID()
         );
-        ReflectionTestUtils.setField(invoice, "id", invoiceId);
-        ReflectionTestUtils.setField(invoice, "status", status);
-        return invoice;
     }
 }
-

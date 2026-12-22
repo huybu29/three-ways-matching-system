@@ -1,5 +1,9 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
-import { ProblemDetailError } from './types';
+import {
+  ProblemDetailError,
+  ProblemFieldError,
+  normalizeCapacitySnapshotDetail,
+} from './types';
 
 const WRITE_METHODS = new Set(['post', 'put', 'patch', 'delete']);
 const STATE_ACTION_SUFFIX = /\/(void|close|approve|reject|post|cancel)$/;
@@ -133,6 +137,9 @@ export function createApiClient(baseURL: string): AxiosInstance {
           typeof data.detail === 'string'
             ? data.detail
             : error.message || 'Không thể kết nối đến máy chủ.',
+        traceId: typeof data.trace_id === 'string' ? data.trace_id : undefined,
+        errors: Array.isArray(data.errors) ? (data.errors as ProblemFieldError[]) : undefined,
+        capacity: normalizeCapacitySnapshotDetail(data.capacity),
         retryAfterSeconds: Number.isFinite(retryAfterSeconds) ? retryAfterSeconds : undefined,
       };
 

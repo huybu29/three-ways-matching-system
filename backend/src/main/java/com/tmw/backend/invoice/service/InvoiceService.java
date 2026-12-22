@@ -33,6 +33,7 @@ import com.tmw.backend.common.pagination.CursorResponse;
 import com.tmw.backend.identity.api.AuthenticatedUser;
 import com.tmw.backend.invoice.api.InvoiceApi;
 import com.tmw.backend.invoice.api.InvoiceInfo;
+import com.tmw.backend.invoice.api.InvoiceLineInfo;
 import com.tmw.backend.invoice.api.InvoiceStatus;
 import com.tmw.backend.invoice.dto.CreateInvoiceRequest;
 import com.tmw.backend.invoice.dto.InvoiceLineRequest;
@@ -88,21 +89,42 @@ public class InvoiceService implements InvoiceApi {
     }
 
     @Override
-@Transactional(readOnly = true)
-public Optional<InvoiceInfo> findById(UUID invoiceId) {
-    return invoiceRepository.findById(invoiceId)
-            .map(inv -> new InvoiceInfo(
-                    inv.getId(),
-                    inv.getSupplierId(),
-                    inv.getInvoiceSeries(),
-                    inv.getInvoiceNumber(),
-                    inv.getStatus(),
-                    inv.getCreatedBy(),
-                    inv.getCurrency(),
-                    inv.getVatAmount(),
-                    inv.getTotal()
-            ));
-}
+    @Transactional(readOnly = true)
+    public Optional<InvoiceInfo> findById(UUID invoiceId) {
+        return invoiceRepository.findById(invoiceId)
+                .map(inv -> new InvoiceInfo(
+                        inv.getId(),
+                        inv.getSupplierId(),
+                        inv.getInvoiceSeries(),
+                        inv.getInvoiceNumber(),
+                        inv.getStatus(),
+                        inv.getCreatedBy(),
+                        inv.getCurrency(),
+                        inv.getVatAmount(),
+                        inv.getTotal(),
+                        inv.getSupplierTaxCode()
+                ));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<InvoiceLineInfo> findLinesByInvoiceId(UUID invoiceId) {
+        if (invoiceId == null) {
+            return List.of();
+        }
+        return invoiceRepository.findWithLinesById(invoiceId)
+                .map(invoice -> invoice.getLines().stream()
+                        .map(line -> new InvoiceLineInfo(
+                                line.getId(),
+                                line.getLineNo(),
+                                line.getItemCode(),
+                                line.getUnitPrice(),
+                                line.getUnmatchedQty(),
+                                line.getVatRate()
+                        ))
+                        .toList())
+                .orElseGet(List::of);
+    }
 
     @Transactional
     @Audited(action = "CREATE", entityType = "INVOICE")
@@ -161,6 +183,7 @@ public Optional<InvoiceInfo> findById(UUID invoiceId) {
                 request.currency(),
                 resolveCurrentUserId()
         );
+        invoice.assignSupplierTaxCode(supplier.taxCode());
 
         for (InvoiceLineRequest lineReq : request.lines()) {
             if (lineReq.poLineId() != null) {

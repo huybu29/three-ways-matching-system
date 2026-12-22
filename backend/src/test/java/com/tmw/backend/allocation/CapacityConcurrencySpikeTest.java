@@ -20,11 +20,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
 import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.allocation.api.CapacitySnapshot;
+import com.tmw.backend.allocation.api.PoLineCapacity;
 import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
 import com.tmw.backend.masterdata.entity.Supplier;
 import com.tmw.backend.masterdata.repository.SupplierRepository;
 import com.tmw.backend.purchaseorder.CurrencyCode;
-import com.tmw.backend.allocation.api.PoLineCapacity;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
@@ -128,7 +128,7 @@ class CapacityConcurrencySpikeTest extends PostgresContainerBase {
             mixedOrderTasks.add(() -> transactionTemplate.execute(status -> {
                 // Luôn sắp xếp theo po_line_id tăng dần trước khi khóa FOR UPDATE
                 List<UUID> sortedIds = requestedOrder.stream()
-                        .sorted(Comparator.naturalOrder())
+                        .sorted(Comparator.comparing(UUID::toString))
                         .toList();
 
                 for (UUID id : sortedIds) {

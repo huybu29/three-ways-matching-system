@@ -1,15 +1,5 @@
 package com.tmw.backend.allocation;
 
-import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
-import com.tmw.backend.allocation.api.CapacitySnapshot;
-import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
-import com.tmw.backend.allocation.service.CapacityAllocationServiceImpl;
-import com.tmw.backend.purchaseorder.entity.PoLineCapacity;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
-import org.springframework.context.ApplicationEventPublisher;
-
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,14 +14,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import org.junit.jupiter.api.Test;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import org.mockito.Mockito;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.when;
+import org.springframework.context.ApplicationEventPublisher;
+
+import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
+import com.tmw.backend.allocation.api.CapacitySnapshot;
+import com.tmw.backend.allocation.api.LineReservationResult;
+import com.tmw.backend.allocation.api.PoLineCapacity;
+import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
+import com.tmw.backend.allocation.service.CapacityAllocationServiceImpl;
+
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 class Hikari50ThreadsConcurrencyTest {
 
     @Test
-    void shouldHandle50ConcurrentThreadsWithoutOverAllocationAndRecordMetrics() throws InterruptedException {
+    void shouldHandle50ConcurrentThreadsWithPessimisticLockAndRecordMetrics() throws InterruptedException {
         int totalThreads = 50;
         int maxAllowedWins = 10;
 
@@ -43,17 +46,35 @@ class Hikari50ThreadsConcurrencyTest {
         UUID poLineId = UUID.randomUUID();
         AtomicInteger remainingSlots = new AtomicInteger(maxAllowedWins);
 
-        PoLineCapacity capacity = Mockito.mock(PoLineCapacity.class);
-        CapacitySnapshot snapshot = Mockito.mock(CapacitySnapshot.class);
-        when(snapshot.remainingQty()).thenReturn(BigDecimal.ZERO);
-        when(snapshot.remainingAmount()).thenReturn(BigDecimal.ZERO);
-        when(capacity.toSnapshot()).thenReturn(snapshot);
-        when(repo.findByPoLineId(poLineId)).thenReturn(Optional.of(capacity));
+        CapacitySnapshot snapshot = new CapacitySnapshot(
+                poLineId,
+                new BigDecimal("100.0000"),
+                BigDecimal.ZERO.setScale(4),
+                new BigDecimal("100.0000"),
+                BigDecimal.ZERO.setScale(4),
+                BigDecimal.ZERO.setScale(4),
+                new BigDecimal("10000.0000"),
+                BigDecimal.ZERO.setScale(4),
+                new BigDecimal("10000.0000"),
+                BigDecimal.ZERO.setScale(4),
+                BigDecimal.ZERO.setScale(4)
+        );
 
-        when(repo.conditionalReserve(eq(poLineId), any(), any(), eq(false))).thenAnswer(inv -> {
+        PoLineCapacity capacity = Mockito.mock(PoLineCapacity.class);
+        when(capacity.toSnapshot()).thenReturn(snapshot);
+        doAnswer(inv -> {
+            BigDecimal qty = inv.getArgument(0);
+            BigDecimal amount = inv.getArgument(1);
+            boolean requireGrn = inv.getArgument(2);
             Thread.sleep(5);
-            return remainingSlots.getAndUpdate(curr -> curr > 0 ? curr - 1 : 0) > 0 ? 1 : 0;
-        });
+            if (remainingSlots.getAndUpdate(curr -> curr > 0 ? curr - 1 : 0) > 0) {
+                return LineReservationResult.reserved(poLineId, qty, amount, requireGrn, snapshot);
+            }
+            throw new AllocationCapacityExceededException(snapshot, qty, amount);
+        }).when(capacity).reserve(any(), any(), eq(false));
+
+        when(repo.findByPoLineIdForUpdate(poLineId)).thenReturn(Optional.of(capacity));
+        when(repo.saveAndFlush(capacity)).thenReturn(capacity);
 
         ExecutorService pool = Executors.newFixedThreadPool(totalThreads);
         CountDownLatch readyLatch = new CountDownLatch(totalThreads);
@@ -93,7 +114,7 @@ class Hikari50ThreadsConcurrencyTest {
         double metricConflicts = registry.get(CapacityAllocationServiceImpl.METRIC_CAPACITY_CONFLICT).counter().count();
         long metricTimerCount = registry.get(CapacityAllocationServiceImpl.METRIC_RESERVE_DURATION).timer().count();
 
-        System.out.printf("=== 50-THREAD BENCHMARK === success=%d, conflicts=%d, p95=%dms, timerCount=%d%n",
+        System.out.printf("=== 50-THREAD BENCHMARK (PESSIMISTIC) === success=%d, conflicts=%d, p95=%dms, timerCount=%d%n",
                 successCount.get(), conflictCount.get(), p95Ms, metricTimerCount);
 
         assertEquals(maxAllowedWins, successCount.get());
