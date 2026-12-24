@@ -1,32 +1,5 @@
 package com.tmw.backend.allocation.service;
 
-import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
-import com.tmw.backend.allocation.api.AllocationLineRequest;
-import com.tmw.backend.allocation.api.BatchReservationResult;
-import com.tmw.backend.allocation.api.CapacityAllocationService;
-import com.tmw.backend.allocation.api.CapacitySnapshot;
-import com.tmw.backend.allocation.api.LineReservationResult;
-import com.tmw.backend.allocation.api.PoLineCapacity;
-import com.tmw.backend.allocation.api.PoLineCapacityChanged;
-import com.tmw.backend.allocation.api.ReleaseResult;
-import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
-import com.tmw.backend.common.error.BusinessException;
-import com.tmw.backend.common.error.ErrorCode;
-import com.tmw.backend.matching.api.MatchLineAllocationGateway;
-import com.tmw.backend.matching.api.MatchLineAllocationGateway.MatchLineAllocationRecord;
-import io.micrometer.core.instrument.Counter;
-import io.micrometer.core.instrument.MeterRegistry;
-import io.micrometer.core.instrument.Timer;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import jakarta.persistence.LockTimeoutException;
-import jakarta.persistence.PessimisticLockException;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.dao.PessimisticLockingFailureException;
-import org.springframework.dao.QueryTimeoutException;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.SQLException;
@@ -42,6 +15,35 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import com.tmw.backend.allocation.api.AllocationCapacityExceededException;
+import com.tmw.backend.allocation.api.AllocationLineRequest;
+import com.tmw.backend.allocation.api.BatchReservationResult;
+import com.tmw.backend.allocation.api.CapacityAllocationService;
+import com.tmw.backend.allocation.api.CapacitySnapshot;
+import com.tmw.backend.allocation.api.LineReservationResult;
+import com.tmw.backend.allocation.api.PoLineCapacity;
+import com.tmw.backend.allocation.api.PoLineCapacityChanged;
+import com.tmw.backend.allocation.api.ReleaseResult;
+import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
+import com.tmw.backend.common.error.BusinessException;
+import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.matching.api.MatchLineAllocationGateway;
+import com.tmw.backend.matching.api.MatchLineAllocationGateway.MatchLineAllocationRecord;
+
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.persistence.LockTimeoutException;
+import jakarta.persistence.PessimisticLockException;
 
 @Service
 public class CapacityAllocationServiceImpl implements CapacityAllocationService {
@@ -63,7 +65,7 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
     private final Counter lockWaitCounter;
     private final Counter releaseSkippedCounter;
     private final Timer reserveDurationTimer;
-
+    private static final String STATE_ALLOCATED = "ALLOCATED";
     // Constructor tương thích ngược cho các unit test cũ
     public CapacityAllocationServiceImpl(
             PoLineCapacityRepository capacityRepository,
@@ -373,12 +375,74 @@ public class CapacityAllocationServiceImpl implements CapacityAllocationService 
                         PoLineCapacity::toSnapshot
                 ));
     }
-
-    private void applyLockTimeoutIfConfigured() {
-        if (lockConfigurer != null) {
-            lockConfigurer.applyLocalLockTimeout();
+    @Override
+@Transactional
+public List<CapacitySnapshot> commitAllocation(UUID matchId) {
+    try {
+        applyLockTimeoutIfConfigured();
+        List<MatchLineAllocationRecord> lines =
+                matchLineAllocationGateway.findByMatchIdOrderedByPoLine(matchId);
+        if (lines.isEmpty()) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Match không có dòng phân bổ: " + matchId);
         }
+
+        List<CapacitySnapshot> snapshots = new ArrayList<>(lines.size());
+        for (MatchLineAllocationRecord lineRef : lines) {
+            // Giữ thứ tự khóa toàn cục: match_line -> po_line_capacity (tăng dần theo po_line_id)
+            MatchLineAllocationRecord locked = matchLineAllocationGateway.lockByIdForUpdate(lineRef.matchLineId())
+                    .orElseThrow(() -> new BusinessException(
+                            ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy match_line: " + lineRef.matchLineId()
+                    ));
+            if (!STATE_RESERVED.equals(locked.allocationState())) {
+                throw new BusinessException(
+                        ErrorCode.INVALID_STATE_TRANSITION,
+                        String.format("match_line %s đang ở trạng thái %s, chỉ commit được từ RESERVED",
+                                locked.matchLineId(), locked.allocationState())
+                );
+            }
+
+            BigDecimal normQty = normalizePositive(locked.qty(), "qty");
+            BigDecimal normAmount = normalizeNonNegative(locked.amount(), "amount");
+
+            PoLineCapacity capacity = getCapacityForUpdateOrThrow(locked.poLineId());
+            capacity.confirm(normQty, normAmount);
+            PoLineCapacity saved = capacityRepository.saveAndFlush(capacity);
+
+            int updated = matchLineAllocationGateway.markAllocatedIfReserved(locked.matchLineId());
+            if (updated != 1) {
+                throw new BusinessException(
+                        ErrorCode.INVALID_STATE_TRANSITION,
+                        "Không thể chuyển ALLOCATED cho match_line: " + locked.matchLineId()
+                );
+            }
+
+            CapacitySnapshot snapshot = saved.toSnapshot();
+            eventPublisher.publishEvent(new PoLineCapacityChanged(locked.poLineId(), snapshot));
+            snapshots.add(snapshot);
+        }
+        return snapshots;
+    } catch (RuntimeException ex) {
+        recordIfLockOrTimeout(ex);
+        throw ex;
     }
+}
+
+@Override
+@Transactional
+public List<ReleaseResult> releaseAll(UUID matchId) {
+    List<MatchLineAllocationRecord> lines =
+            matchLineAllocationGateway.findByMatchIdOrderedByPoLine(matchId);
+    List<ReleaseResult> results = new ArrayList<>(lines.size());
+    for (MatchLineAllocationRecord line : lines) {
+        results.add(releaseForMatchLine(line.matchLineId()));
+    }
+    return results;
+}
+        private void applyLockTimeoutIfConfigured() {
+            if (lockConfigurer != null) {
+                lockConfigurer.applyLocalLockTimeout();
+            }
+        }
 
     private PoLineCapacity getCapacityOrThrow(UUID poLineId) {
         return capacityRepository.findByPoLineId(poLineId)

@@ -95,7 +95,12 @@ qa-newman-e2e:
             --export-environment qa/postman/ci.postman_environment.json \
             --reporters cli,junit \
             --reporter-junit-export reports/newman-03-matching.xml
-
+      - name: Run 04 - Approval, Posting & Exceptions E2E Collection
+        run: |
+          newman run qa/postman/04-approval-posting-exceptions.postman_collection.json \
+            -e qa/postman/ci.postman_environment.json \
+            --reporters cli,junit \
+            --reporter-junit-export qa/reports/04-approval-posting-exceptions.xml
       - name: Print Backend Log on Failure
         if: failure()
         run: |

@@ -34,4 +34,8 @@ public interface CapacityAllocationService {
     CapacitySnapshot getSnapshot(UUID poLineId);
 
     Map<UUID, CapacitySnapshot> getSnapshots(List<UUID> poLineIds);
+    List<CapacitySnapshot> commitAllocation(UUID matchLineIds);
+
+
+    List<ReleaseResult> releaseAll(UUID matchLineIds);
 }

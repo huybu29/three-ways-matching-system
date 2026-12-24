@@ -10,6 +10,7 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.core.Authentication;
@@ -23,6 +24,7 @@ import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.common.pagination.CursorCodec;
 import com.tmw.backend.common.pagination.CursorResponse;
+import com.tmw.backend.goodsreceipt.api.GoodsReceiptCreatedEvent;
 import com.tmw.backend.goodsreceipt.dto.CreateGoodsReceiptRequest;
 import com.tmw.backend.goodsreceipt.dto.GoodsReceiptLineRequest;
 import com.tmw.backend.goodsreceipt.dto.GoodsReceiptResponse;
@@ -44,7 +46,8 @@ public class GoodsReceiptService {
     private final GoodsReceiptRepository goodsReceiptRepository;
     private final PurchaseOrderApi purchaseOrderApi;
     private final CapacityAllocationService capacityAllocationService;
-
+    private final ApplicationEventPublisher eventPublisher;     
+        
     @Transactional
     @Audited(action = "CREATE", entityType = "GOODS_RECEIPT")
     public GoodsReceiptResponse create(CreateGoodsReceiptRequest request) {
@@ -112,7 +115,16 @@ public class GoodsReceiptService {
                     receivedAmount
             );
         }
-
+        List<UUID> receivedPoLineIds = saved.getLines().stream()
+                .map(GoodsReceiptLine::getPoLineId)
+                .distinct()
+                .toList();
+        eventPublisher.publishEvent(new GoodsReceiptCreatedEvent(
+                saved.getId(),
+                saved.getPurchaseOrderId(),
+                receivedPoLineIds,
+                java.time.Instant.now()
+        ));
         return GoodsReceiptResponse.from(saved);
     }
 

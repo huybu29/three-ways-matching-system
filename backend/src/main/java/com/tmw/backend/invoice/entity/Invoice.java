@@ -2,6 +2,7 @@ package com.tmw.backend.invoice.entity;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -87,7 +88,8 @@ public class Invoice extends BaseEntity {
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
-
+    @Column(name = "posted_at")
+    private Instant postedAt;
     @OneToMany(mappedBy = "invoice", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<InvoiceLine> lines = new ArrayList<>();
 

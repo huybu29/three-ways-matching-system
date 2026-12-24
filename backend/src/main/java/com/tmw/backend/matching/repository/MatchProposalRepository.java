@@ -7,9 +7,14 @@ import java.util.UUID;
 
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import com.tmw.backend.matching.api.MatchStatus;
 import com.tmw.backend.matching.entity.Match;
+
+import jakarta.persistence.LockModeType;
 
 public interface MatchProposalRepository extends JpaRepository<Match, UUID> {
 
@@ -22,4 +27,8 @@ public interface MatchProposalRepository extends JpaRepository<Match, UUID> {
 
     /** Kiểm tra hóa đơn đã có đề xuất còn hiệu lực (PROPOSED/APPROVED) chưa. */
     boolean existsByInvoiceIdAndStatusIn(UUID invoiceId, Collection<MatchStatus> statuses);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT m FROM Match m WHERE m.id = :id")
+    Optional<Match> findByIdForUpdate(@Param("id") UUID id);
 }

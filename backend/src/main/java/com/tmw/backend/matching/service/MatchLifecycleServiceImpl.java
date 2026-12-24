@@ -101,6 +101,7 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
         Match match = loadMatchWithLinesOrThrow(matchId);
         captureBefore(match);
 
+        match.markHeaderAllocated(); // PHẢI đặt trước matchStateMachine.post()
         matchStateMachine.post(match, posterId);
         invoiceLifecycleApi.markPosted(match.getInvoiceId(), posterId);
         Match saved = matchProposalRepository.saveAndFlush(match);
@@ -114,6 +115,7 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
         Match match = loadMatchWithLinesOrThrow(matchId);
         captureBefore(match);
 
+        match.markHeaderReleased(); // PHẢI đặt trước matchStateMachine.reject()
         matchStateMachine.reject(match, actorId, reason);
         invoiceLifecycleApi.markRejected(match.getInvoiceId(), reason);
         Match saved = matchProposalRepository.saveAndFlush(match);

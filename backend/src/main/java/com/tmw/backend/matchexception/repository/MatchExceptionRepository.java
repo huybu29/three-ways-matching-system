@@ -154,4 +154,14 @@ int insertOpenIfAbsent(
         @Param("message") String message,
         @Param("detailsJson") String detailsJson
 );
+@Query("""
+    SELECT e FROM MatchException e
+    WHERE e.status = com.tmw.backend.matchexception.api.ExceptionStatus.OPEN
+      AND e.poLineId IN :poLineIds
+      AND e.exceptionType IN (
+          com.tmw.backend.matchexception.api.ExceptionType.MISSING_GRN,
+          com.tmw.backend.matchexception.api.ExceptionType.QTY_VARIANCE
+      )
+    """)
+List<MatchException> findOpenGrnRelatedByPoLineIds(@Param("poLineIds") Collection<UUID> poLineIds);
 }

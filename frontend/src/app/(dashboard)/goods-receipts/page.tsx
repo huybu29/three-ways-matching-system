@@ -16,12 +16,53 @@ import {
 import { isProblemDetailError, ProblemDetailError } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/AuthContext';
 
+const MAX_PAGES = 50;
+
+async function fetchAllGrns(purchaseOrderId?: string): Promise<GoodsReceiptDto[]> {
+  const all: GoodsReceiptDto[] = [];
+  let cursor: string | undefined;
+  let pages = 0;
+
+  while (pages < MAX_PAGES) {
+    const res = await listGoodsReceipts({
+      purchase_order_id: purchaseOrderId || undefined,
+      limit: 100,
+      cursor,
+    });
+    all.push(...res.items);
+    if (!res.next_cursor) break;
+    cursor = res.next_cursor;
+    pages += 1;
+  }
+  return all;
+}
+
+async function fetchAllPurchaseOrders(status?: string): Promise<PurchaseOrderDto[]> {
+  const all: PurchaseOrderDto[] = [];
+  let cursor: string | undefined;
+  let pages = 0;
+
+  while (pages < MAX_PAGES) {
+    const res = await listPurchaseOrders({
+      status,
+      limit: 100,
+      cursor,
+    });
+    all.push(...res.items);
+    if (!res.next_cursor) break;
+    cursor = res.next_cursor;
+    pages += 1;
+  }
+  return all;
+}
+
 export default function GoodsReceiptsPage() {
   const { hasAnyRole } = useAuth();
   const canCreateGrn = hasAnyRole(['ADMIN', 'BUYER', 'MATCHER']);
 
   const [grns, setGrns] = useState<GoodsReceiptDto[]>([]);
   const [openOrders, setOpenOrders] = useState<PurchaseOrderDto[]>([]);
+  const [allOrders, setAllOrders] = useState<PurchaseOrderDto[]>([]);
   const [poFilter, setPoFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState<ProblemDetailError | null>(null);
@@ -40,15 +81,14 @@ export default function GoodsReceiptsPage() {
     setLoading(true);
     setPageError(null);
     try {
-      const [grnRes, poRes] = await Promise.all([
-        listGoodsReceipts({
-          purchase_order_id: poFilter || undefined,
-          limit: 30,
-        }),
-        listPurchaseOrders({ status: 'OPEN', limit: 100 }),
+      const [allGrns, poOpen, poAll] = await Promise.all([
+        fetchAllGrns(poFilter || undefined),
+        fetchAllPurchaseOrders('OPEN'),
+        fetchAllPurchaseOrders(),
       ]);
-      setGrns(grnRes.items);
-      setOpenOrders(poRes.items);
+      setGrns(allGrns);
+      setOpenOrders(poOpen);
+      setAllOrders(poAll);
     } catch (err) {
       if (isProblemDetailError(err)) setPageError(err);
     } finally {
@@ -59,16 +99,15 @@ export default function GoodsReceiptsPage() {
   useEffect(() => {
     let cancelled = false;
     Promise.all([
-      listGoodsReceipts({
-        purchase_order_id: poFilter || undefined,
-        limit: 30,
-      }),
-      listPurchaseOrders({ status: 'OPEN', limit: 100 }),
+      fetchAllGrns(poFilter || undefined),
+      fetchAllPurchaseOrders('OPEN'),
+      fetchAllPurchaseOrders(),
     ])
-      .then(([grnRes, poRes]) => {
+      .then(([allGrns, poOpen, poAll]) => {
         if (cancelled) return;
-        setGrns(grnRes.items);
-        setOpenOrders(poRes.items);
+        setGrns(allGrns);
+        setOpenOrders(poOpen);
+        setAllOrders(poAll);
       })
       .catch((err) => {
         if (!cancelled && isProblemDetailError(err)) setPageError(err);
@@ -145,7 +184,7 @@ export default function GoodsReceiptsPage() {
     }
   }
 
-  const poNumberMap = new Map(openOrders.map((p) => [p.id, p.po_number]));
+  const poNumberMap = new Map(allOrders.map((p) => [p.id, p.po_number]));
 
   return (
     <div className="space-y-6">
@@ -180,12 +219,18 @@ export default function GoodsReceiptsPage() {
           className="min-w-[240px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 outline-none"
         >
           <option value="">Tất cả đơn đặt hàng (PO)</option>
-          {openOrders.map((po) => (
+          {allOrders.map((po) => (
             <option key={po.id} value={po.id}>
               {po.po_number}
             </option>
           ))}
         </select>
+
+        {!loading && (
+          <span className="text-xs text-slate-400">
+            Tổng cộng: <span className="font-semibold text-slate-200">{grns.length}</span> phiếu nhập kho
+          </span>
+        )}
       </div>
 
       <ApiErrorAlert error={pageError} onReloadResource={loadData} />

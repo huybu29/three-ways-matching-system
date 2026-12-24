@@ -109,6 +109,31 @@ public class MatchLine extends BaseEntity {
     @Column(name = "allocation_state", nullable = false, length = 16)
     private AllocationState allocationState;
 
+    @Column(name = "tolerance_overridden", nullable = false)
+    private boolean toleranceOverridden = false;
+
+    @Column(name = "tolerance_override_by")
+    private UUID toleranceOverrideBy;
+
+    @Column(name = "tolerance_override_at")
+    private java.time.Instant toleranceOverrideAt;
+
+    @Column(name = "tolerance_override_reason", length = 500)
+    private String toleranceOverrideReason;
+
+    public void overrideTolerance(UUID actorId, String reason) {
+        if (actorId == null || reason == null || reason.isBlank()) {
+            throw new BusinessException(
+                    ErrorCode.VALIDATION_ERROR,
+                    "OVERRIDE_TOLERANCE bắt buộc có actorId và lý do (reason)"
+            );
+        }
+        this.withinTolerance = Boolean.TRUE;
+        this.toleranceOverridden = true;
+        this.toleranceOverrideBy = actorId;
+        this.toleranceOverrideAt = java.time.Instant.now();
+        this.toleranceOverrideReason = reason.trim();
+    }
     public MatchLine(
             UUID invoiceLineId,
             UUID poId,

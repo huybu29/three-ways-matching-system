@@ -10,7 +10,9 @@ public interface MatchLineAllocationGateway {
     Optional<MatchLineAllocationRecord> lockByIdForUpdate(UUID matchLineId);
 
     int markReleasedIfReserved(UUID matchLineId);
+    List<MatchLineAllocationRecord> findByMatchIdOrderedByPoLine(UUID matchId);
 
+    int markAllocatedIfReserved(UUID matchLineId);    
 
     List<PoLineMatchLineTotals> aggregateActiveTotalsByPoLine();
 

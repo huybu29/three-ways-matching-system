@@ -3,7 +3,9 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
+  AlertTriangle,
   Building2,
+  CheckCircle2,
   FileCheck2,
   FileSpreadsheet,
   GitCompareArrows,
@@ -49,6 +51,18 @@ const NAV_ITEMS: NavItem[] = [
     label: 'Matching Workspace',
     icon: GitCompareArrows,
     roles: ['ADMIN', 'MATCHER', 'APPROVER', 'POSTER', 'AUDITOR'],
+  },
+  {
+    href: '/approvals',
+    label: 'Phê duyệt & Hạch toán',
+    icon: CheckCircle2,
+    roles: ['ADMIN', 'APPROVER', 'POSTER', 'AUDITOR','MATCHER'],
+  },
+  {
+    href: '/exceptions',
+    label: 'Hàng đợi ngoại lệ',
+    icon: AlertTriangle,
+    roles: ['ADMIN', 'MATCHER', 'APPROVER', 'AUDITOR'],
   },
 ];
 

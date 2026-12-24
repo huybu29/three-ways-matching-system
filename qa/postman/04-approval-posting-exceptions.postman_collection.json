@@ -1,0 +1,886 @@
+{
+  "info": {
+    "_postman_id": "04a1b2c3-d4e5-4f6a-8b9c-000000000004",
+    "name": "04 - Approval, Posting & Exceptions",
+    "description": "Phase 4 E2E collection: Auth (3 roles), happy flow PO -> GRN -> Invoice -> Auto-Match -> Approve -> Post, negative RBAC checks, immutable void check on POSTED invoice, and exception resolve validation.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "supplier_id", "value": "" },
+    { "key": "supplier_tax_code", "value": "" },
+    { "key": "run_suffix", "value": "" },
+    { "key": "po_id", "value": "" },
+    { "key": "po_line_id", "value": "" },
+    { "key": "grn_id", "value": "" },
+    { "key": "invoice_id", "value": "" },
+    { "key": "invoice_etag", "value": "" },
+    { "key": "match_id", "value": "" },
+    { "key": "match_etag", "value": "" },
+    { "key": "exception_id", "value": "" },
+    { "key": "exception_etag", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "01 - Auth (3 JWT Tokens)",
+      "item": [
+        {
+          "name": "1.1 Login Matcher",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{matcher_username}}\",\n  \"password\": \"{{matcher_password}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "login"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login Matcher returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const token = json.access_token || json.accessToken || json.token;",
+                  "pm.test('Matcher JWT exists', function () {",
+                  "  pm.expect(token).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.environment.set('matcher_token', token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.2 Login Approver",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{approver_username}}\",\n  \"password\": \"{{approver_password}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "login"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login Approver returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const token = json.access_token || json.accessToken || json.token;",
+                  "pm.test('Approver JWT exists', function () {",
+                  "  pm.expect(token).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.environment.set('approver_token', token);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.3 Login Poster",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{poster_username}}\",\n  \"password\": \"{{poster_password}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "login"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login Poster returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const token = json.access_token || json.accessToken || json.token;",
+                  "pm.test('Poster JWT exists', function () {",
+                  "  pm.expect(token).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.environment.set('poster_token', token);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "02 - Happy Setup (PO -> GRN -> Invoice -> Auto-Match)",
+      "item": [
+        {
+          "name": "2.1 Get Active Supplier",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/suppliers?limit=1",
+              "host": ["{{base_url}}"],
+              "path": ["api", "suppliers"],
+              "query": [
+                { "key": "limit", "value": "1" }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get Supplier returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const items = json.items || json.data || json.content || (Array.isArray(json) ? json : []);",
+                  "pm.test('At least 1 supplier exists', function () {",
+                  "  pm.expect(items.length).to.be.greaterThan(0);",
+                  "});",
+                  "const supplier = items[0];",
+                  "pm.collectionVariables.set('supplier_id', supplier.id);",
+                  "const taxCode = supplier.tax_code || supplier.taxCode || '';",
+                  "pm.collectionVariables.set('supplier_tax_code', taxCode);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.2 Create Purchase Order (Matcher)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"po_number\": \"P4-PO-{{run_suffix}}\",\n  \"supplier_id\": \"{{supplier_id}}\",\n  \"order_date\": \"2026-12-24\",\n  \"currency\": \"VND\",\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"item_code\": \"ITEM-P4-001\",\n      \"description\": \"Phase 4 clean E2E item\",\n      \"ordered_qty\": 10,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.1\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/purchase-orders",
+              "host": ["{{base_url}}"],
+              "path": ["api", "purchase-orders"]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const suffix = Date.now().toString().slice(-8);",
+                  "pm.collectionVariables.set('run_suffix', suffix);"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create PO returns 200 or 201', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.collectionVariables.set('po_id', json.id);",
+                  "pm.test('PO line exists', function () {",
+                  "  pm.expect(json.lines).to.be.an('array').and.not.empty;",
+                  "});",
+                  "pm.collectionVariables.set('po_line_id', json.lines[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.3 Create Goods Receipt (Matcher)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"grn_number\": \"P4-GRN-{{run_suffix}}\",\n  \"purchase_order_id\": \"{{po_id}}\",\n  \"received_date\": \"2026-12-24\",\n  \"notes\": \"Phase 4 full receipt\",\n  \"lines\": [\n    {\n      \"po_line_id\": \"{{po_line_id}}\",\n      \"received_qty\": 10,\n      \"notes\": \"Full qty received\"\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/goods-receipts",
+              "host": ["{{base_url}}"],
+              "path": ["api", "goods-receipts"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create GRN returns 200 or 201', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.collectionVariables.set('grn_id', json.id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.4 Create Invoice (Matcher)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supplier_id\": \"{{supplier_id}}\",\n  \"purchase_order_id\": \"{{po_id}}\",\n  \"invoice_series\": \"1C26T\",\n  \"invoice_number\": \"{{run_suffix}}\",\n  \"issue_date\": \"2026-12-24\",\n  \"currency\": \"VND\",\n  \"subtotal\": 1000000,\n  \"vat_amount\": 100000,\n  \"total\": 1100000,\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"po_line_id\": \"{{po_line_id}}\",\n      \"item_code\": \"ITEM-P4-001\",\n      \"description\": \"Phase 4 clean E2E item\",\n      \"qty\": 10,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.1\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/invoices",
+              "host": ["{{base_url}}"],
+              "path": ["api", "invoices"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create Invoice returns 200 or 201', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.collectionVariables.set('invoice_id', json.id);",
+                  "const etag = pm.response.headers.get('ETag') || (json.version !== undefined ? '\"' + json.version + '\"' : '\"0\"');",
+                  "pm.collectionVariables.set('invoice_etag', etag);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.5 Run Auto-Match (Matcher)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/invoices/{{invoice_id}}/match-runs",
+              "host": ["{{base_url}}"],
+              "path": ["api", "invoices", "{{invoice_id}}", "match-runs"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Auto-Match returns 200 or 201', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const matchObj = json.match || json;",
+                  "const matchId = matchObj.id || json.match_id || json.matchId;",
+                  "pm.test('Match ID created', function () {",
+                  "  pm.expect(matchId).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.collectionVariables.set('match_id', matchId);",
+                  "if (matchObj.status) {",
+                  "  pm.test('Match status is PROPOSED', function () {",
+                  "    pm.expect(matchObj.status).to.eql('PROPOSED');",
+                  "  });",
+                  "}",
+                  "const etag = pm.response.headers.get('ETag') || (matchObj.version !== undefined ? '\"' + matchObj.version + '\"' : '\"0\"');",
+                  "pm.collectionVariables.set('match_etag', etag);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "2.6 Get Match (Confirm PROPOSED & Refresh ETag)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/matches/{{match_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "matches", "{{match_id}}"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get Match returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Match is PROPOSED', function () {",
+                  "  pm.expect(json.status).to.eql('PROPOSED');",
+                  "});",
+                  "const etag = pm.response.headers.get('ETag') || (json.version !== undefined ? '\"' + json.version + '\"' : '\"0\"');",
+                  "pm.test('Match ETag captured', function () {",
+                  "  pm.expect(etag).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.collectionVariables.set('match_etag', etag);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "03 - Negative RBAC #1 (Matcher -> Approve)",
+      "item": [
+        {
+          "name": "3.1 Matcher calls /approve -> 403 FORBIDDEN",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "If-Match", "value": "{{match_etag}}" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"comment\": \"Negative RBAC #1: matcher attempts self-approve\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/matches/{{match_id}}/approve",
+              "host": ["{{base_url}}"],
+              "path": ["api", "matches", "{{match_id}}", "approve"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Matcher approve denied with 403', function () {",
+                  "  pm.response.to.have.status(403);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const code = json.code || json.error_code || json.errorCode;",
+                  "pm.test('Error code is FORBIDDEN', function () {",
+                  "  pm.expect(code).to.eql('FORBIDDEN');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "04 - Happy Approve (Approver)",
+      "item": [
+        {
+          "name": "4.1 Approver calls /approve -> 200 APPROVED",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approver_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "If-Match", "value": "{{match_etag}}" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"comment\": \"Approved by independent approver\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/matches/{{match_id}}/approve",
+              "host": ["{{base_url}}"],
+              "path": ["api", "matches", "{{match_id}}", "approve"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Approve returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Status is APPROVED', function () {",
+                  "  pm.expect(json.status).to.eql('APPROVED');",
+                  "});",
+                  "const etag = pm.response.headers.get('ETag') || (json.version !== undefined ? '\"' + json.version + '\"' : '');",
+                  "pm.test('Updated match_etag captured', function () {",
+                  "  pm.expect(etag).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.collectionVariables.set('match_etag', etag);"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "05 - Negative RBAC #2 & #3 (Matcher & Approver -> Post)",
+      "item": [
+        {
+          "name": "5.1 Matcher calls /post -> 403 FORBIDDEN",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "If-Match", "value": "{{match_etag}}" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"posting_date\": \"2026-12-24\",\n  \"description\": \"Negative RBAC #2: matcher attempts posting\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/matches/{{match_id}}/post",
+              "host": ["{{base_url}}"],
+              "path": ["api", "matches", "{{match_id}}", "post"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Matcher post denied with 403', function () {",
+                  "  pm.response.to.have.status(403);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const code = json.code || json.error_code || json.errorCode;",
+                  "pm.test('Error code is FORBIDDEN', function () {",
+                  "  pm.expect(code).to.eql('FORBIDDEN');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "5.2 Approver calls /post -> 403 FORBIDDEN",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approver_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "If-Match", "value": "{{match_etag}}" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"posting_date\": \"2026-12-24\",\n  \"description\": \"Negative RBAC #3: approver attempts posting\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/matches/{{match_id}}/post",
+              "host": ["{{base_url}}"],
+              "path": ["api", "matches", "{{match_id}}", "post"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Approver post denied with 403', function () {",
+                  "  pm.response.to.have.status(403);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const code = json.code || json.error_code || json.errorCode;",
+                  "pm.test('Error code is FORBIDDEN', function () {",
+                  "  pm.expect(code).to.eql('FORBIDDEN');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "06 - Happy Post (Poster)",
+      "item": [
+        {
+          "name": "6.1 Poster calls /post -> 200 POSTED",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{poster_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "If-Match", "value": "{{match_etag}}" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"posting_date\": \"2026-12-24\",\n  \"description\": \"Phase 4 clean E2E posting\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/matches/{{match_id}}/post",
+              "host": ["{{base_url}}"],
+              "path": ["api", "matches", "{{match_id}}", "post"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Post returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('journal_entry_id is non-empty', function () {",
+                  "  pm.expect(json.journal_entry_id).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.test('payment_instruction_id is null', function () {",
+                  "  pm.expect(json.payment_instruction_id).to.be.null;",
+                  "});",
+                  "pm.test('posted_at is non-empty', function () {",
+                  "  pm.expect(json.posted_at).to.be.a('string').and.not.empty;",
+                  "});",
+                  "if (json.match && json.match.status) {",
+                  "  pm.test('Match status is POSTED', function () {",
+                  "    pm.expect(json.match.status).to.eql('POSTED');",
+                  "  });",
+                  "}",
+                  "const etag = pm.response.headers.get('ETag') || (json.match && json.match.version !== undefined ? '\"' + json.match.version + '\"' : '');",
+                  "if (etag) {",
+                  "  pm.collectionVariables.set('match_etag', etag);",
+                  "}"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "07 - Immutable Check (Void POSTED Invoice)",
+      "item": [
+        {
+          "name": "7.1 Get Invoice ETag after Posting",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approver_token}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/invoices/{{invoice_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["api", "invoices", "{{invoice_id}}"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Get Invoice returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.test('Invoice status is POSTED', function () {",
+                  "  pm.expect(json.status).to.eql('POSTED');",
+                  "});",
+                  "const etag = pm.response.headers.get('ETag') || (json.version !== undefined ? '\"' + json.version + '\"' : '\"0\"');",
+                  "pm.collectionVariables.set('invoice_etag', etag);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "7.2 Void POSTED Invoice -> 409",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approver_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "If-Match", "value": "{{invoice_etag}}" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Immutable check: void after POSTED must fail\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/invoices/{{invoice_id}}/void",
+              "host": ["{{base_url}}"],
+              "path": ["api", "invoices", "{{invoice_id}}", "void"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Void POSTED invoice returns 409', function () {",
+                  "  pm.response.to.have.status(409);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const code = json.code || json.error_code || json.errorCode;",
+                  "pm.test('Error code is INVALID_STATE_TRANSITION', function () {",
+                  "  pm.expect(code).to.eql('INVALID_STATE_TRANSITION');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "08 - Exceptions Check (Resolve Validation)",
+      "item": [
+        {
+          "name": "8.1 Get First OPEN Exception",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approver_token}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/exceptions?status=OPEN&limit=1",
+              "host": ["{{base_url}}"],
+              "path": ["api", "exceptions"],
+              "query": [
+                { "key": "status", "value": "OPEN" },
+                { "key": "limit", "value": "1" }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('List OPEN exceptions returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const items = json.items || json.data || json.content || [];",
+                  "pm.test('At least 1 OPEN exception exists', function () {",
+                  "  pm.expect(items.length).to.be.greaterThan(0);",
+                  "});",
+                  "pm.collectionVariables.set('exception_id', items[0].id);",
+                  "const ver = items[0].version !== undefined ? items[0].version : 0;",
+                  "pm.collectionVariables.set('exception_etag', '\"' + ver + '\"');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8.2 Resolve OVERRIDE_TOLERANCE without comment -> 422",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approver_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "If-Match", "value": "{{exception_etag}}" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"OVERRIDE_TOLERANCE\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/exceptions/{{exception_id}}/resolve",
+              "host": ["{{base_url}}"],
+              "path": ["api", "exceptions", "{{exception_id}}", "resolve"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('OVERRIDE_TOLERANCE without comment returns 422', function () {",
+                  "  pm.response.to.have.status(422);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8.3 Resolve DISMISS with blank comment -> 422",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{approver_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "If-Match", "value": "{{exception_etag}}" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"action\": \"DISMISS\",\n  \"comment\": \"   \"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/exceptions/{{exception_id}}/resolve",
+              "host": ["{{base_url}}"],
+              "path": ["api", "exceptions", "{{exception_id}}", "resolve"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('DISMISS with blank comment returns 422', function () {",
+                  "  pm.response.to.have.status(422);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

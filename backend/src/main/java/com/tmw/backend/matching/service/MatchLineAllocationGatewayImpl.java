@@ -25,9 +25,38 @@ public class MatchLineAllocationGatewayImpl implements MatchLineAllocationGatewa
     private EntityManager entityManager;
 
     @Override
+    @Transactional(readOnly = true)
+    public List<MatchLineAllocationRecord> findByMatchIdOrderedByPoLine(UUID matchId) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows = entityManager.createNativeQuery("""
+                SELECT id,
+                       po_line_id,
+                       matched_qty,
+                       ROUND(matched_qty * po_unit_price, 4) AS po_line_amount,
+                       allocation_state
+                FROM match_line
+                WHERE match_id = :matchId
+                ORDER BY po_line_id ASC, id ASC
+                """)
+                .setParameter("matchId", matchId)
+                .getResultList();
+
+        List<MatchLineAllocationRecord> result = new ArrayList<>(rows.size());
+        for (Object[] r : rows) {
+            result.add(new MatchLineAllocationRecord(
+                    toUuid(r[0]),
+                    toUuid(r[1]),
+                    toScaledDecimal(r[2]),
+                    toScaledDecimal(r[3]),
+                    String.valueOf(r[4])
+            ));
+        }
+        return result;
+    }
+
+    @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public Optional<MatchLineAllocationRecord> lockByIdForUpdate(UUID matchLineId) {
-        // Đối chiếu tên cột po_unit_price với bảng match_line trong V5
         @SuppressWarnings("unchecked")
         List<Object[]> rows = entityManager.createNativeQuery("""
                 SELECT id,
@@ -53,6 +82,20 @@ public class MatchLineAllocationGatewayImpl implements MatchLineAllocationGatewa
                 toScaledDecimal(r[3]),
                 String.valueOf(r[4])
         ));
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public int markAllocatedIfReserved(UUID matchLineId) {
+        return entityManager.createNativeQuery("""
+                UPDATE match_line
+                SET allocation_state = 'ALLOCATED',
+                    updated_at = NOW()
+                WHERE id = :matchLineId
+                  AND allocation_state = 'RESERVED'
+                """)
+                .setParameter("matchLineId", matchLineId)
+                .executeUpdate();
     }
 
     @Override

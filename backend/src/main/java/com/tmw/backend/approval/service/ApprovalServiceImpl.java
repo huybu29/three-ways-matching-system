@@ -1,5 +1,6 @@
 package com.tmw.backend.approval.service;
 
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -8,14 +9,19 @@ import org.springframework.transaction.annotation.Transactional;
 import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.approval.api.ApprovalDecisionCommand;
 import com.tmw.backend.approval.api.ApprovalService;
-import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.common.etag.IfMatchContext;
 import com.tmw.backend.invoice.api.InvoiceApi;
 import com.tmw.backend.invoice.api.InvoiceInfo;
 import com.tmw.backend.matching.api.MatchLifecycleApi;
 import com.tmw.backend.matching.api.MatchProposal;
+import com.tmw.backend.matching.api.MatchStatus;
+import com.tmw.backend.posting.api.ActorPrincipal;
+import com.tmw.backend.posting.sod.SoDGuard;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import lombok.RequiredArgsConstructor;
 
 @Service
@@ -26,34 +32,54 @@ public class ApprovalServiceImpl implements ApprovalService {
     private final InvoiceApi invoiceApi;
     private final CapacityAllocationService capacityAllocationService;
     private final ApprovalPreconditionChecker approvalPreconditionChecker;
+    private final SoDGuard soDGuard;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     @Override
     @Transactional
-    @Audited(action = "APPROVE_MATCH", entityType = "MATCH", entityId = "#command.matchId()")
     public MatchProposal approveMatch(ApprovalDecisionCommand command) {
         validateCommand(command, false);
         MatchProposal current = matchLifecycleApi.getMatch(command.matchId());
 
-        assertApprovalSegregationOfDuties(current.invoiceId(), current.id(), command.actorId());
+        IfMatchContext.verifyVersion(current.version());
         approvalPreconditionChecker.assertCanApprove(current);
+        assertApprovalSegregationOfDuties(current.invoiceId(), current.id(), command.actorId());
 
-        // Giai đoạn 4: bổ sung kiểm tra điều kiện phê duyệt ngoại lệ (hasVarianceException -> bắt buộc reason)
-        // và cập nhật trạng thái ExceptionRecord liên quan trước khi chốt APPROVED.
-        throw new UnsupportedOperationException("Khung ApprovalService.approveMatch - hoàn thiện nghiệp vụ ở Giai đoạn 4");
+        if (current.hasVarianceException() && (command.reason() == null || command.reason().isBlank())) {
+            throw new BusinessException(
+                    ErrorCode.VALIDATION_ERROR,
+                    "Match còn sai lệch dung sai (has_variance_exception=true), bắt buộc nhập lý do phê duyệt"
+            );
+        }
+
+        // Bỏ @Audited ở đây; MatchLifecycleServiceImpl.markApproved đã ghi duy nhất 1 bản ghi APPROVE_MATCH
+        return matchLifecycleApi.markApproved(current.id(), command.actorId(), command.reason());
     }
 
     @Override
     @Transactional
-    @Audited(action = "REJECT_MATCH", entityType = "MATCH", entityId = "#command.matchId()")
     public MatchProposal rejectMatch(ApprovalDecisionCommand command) {
         validateCommand(command, true);
         MatchProposal current = matchLifecycleApi.getMatch(command.matchId());
 
+        IfMatchContext.verifyVersion(current.version());
+        if (current.status() != MatchStatus.PROPOSED && current.status() != MatchStatus.APPROVED) {
+            throw new BusinessException(
+                    ErrorCode.INVALID_STATE_TRANSITION,
+                    "Chỉ được từ chối Match ở trạng thái PROPOSED/APPROVED, hiện tại: " + current.status()
+            );
+        }
+
         assertApprovalSegregationOfDuties(current.invoiceId(), current.id(), command.actorId());
 
-        // Giai đoạn 4: hoàn thiện giải phóng hạn mức reserved (capacityAllocationService.release)
-        // và đồng bộ trạng thái REJECTED qua matchLifecycleApi.markRejected.
-        throw new UnsupportedOperationException("Khung ApprovalService.rejectMatch - hoàn thiện nghiệp vụ ở Giai đoạn 4");
+        capacityAllocationService.releaseAll(current.id());
+        // Flush PoStatusUpdater (nếu có) trước khi clear cache để markRejected đọc match_line = RELEASED mới nhất
+        entityManager.flush();
+        entityManager.clear();
+
+        return matchLifecycleApi.markRejected(current.id(), command.actorId(), command.reason());
     }
 
     @Override
@@ -64,12 +90,7 @@ public class ApprovalServiceImpl implements ApprovalService {
         }
 
         MatchProposal match = matchLifecycleApi.getMatch(matchId);
-        if (approverId.equals(match.proposedBy())) {
-            throw new BusinessException(
-                    ErrorCode.SOD_VIOLATION,
-                    "Vi phạm SoD: Người phê duyệt không được trùng với người đề xuất đối chiếu"
-            );
-        }
+        soDGuard.checkApprove(match, new ActorPrincipal(approverId, null, Set.of()));
 
         InvoiceInfo invoice = invoiceApi.findById(invoiceId)
                 .orElseThrow(() -> new BusinessException(

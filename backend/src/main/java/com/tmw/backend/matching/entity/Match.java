@@ -68,6 +68,12 @@ public class Match extends BaseEntity {
     @Column(name = "posted_by")
     private UUID postedBy;
 
+    @Column(name = "approved_at")
+    private java.time.Instant approvedAt;
+
+    @Column(name = "posted_at")
+    private java.time.Instant postedAt;
+
     @Version
     @Column(name = "version", nullable = false)
     private Long version;
@@ -183,8 +189,10 @@ public class Match extends BaseEntity {
         }
         if (targetStatus == MatchStatus.APPROVED) {
             this.approvedBy = actorId;
+            this.approvedAt = java.time.Instant.now();
         } else if (targetStatus == MatchStatus.POSTED) {
             this.postedBy = actorId;
+            this.postedAt = java.time.Instant.now();
         }
         this.status = targetStatus;
         if (reason != null && !reason.isBlank()) {
@@ -252,5 +260,22 @@ public class Match extends BaseEntity {
         }
         return score.setScale(4, RoundingMode.HALF_UP);
     }
+    public void recalculateHasVarianceException() {
+    assertMutable();
+    this.hasVarianceException = this.lines.stream()
+            .anyMatch(l -> Boolean.FALSE.equals(l.getWithinTolerance()));
+}
+    public void markHeaderAllocated() {
+    assertMutable();
+    if (this.allocationState == AllocationState.RESERVED) {
+        this.allocationState = AllocationState.ALLOCATED;
+    }
+    }
 
+    public void markHeaderReleased() {
+        assertMutable();
+        if (this.allocationState == AllocationState.RESERVED) {
+            this.allocationState = AllocationState.RELEASED;
+        }
+    }
 }
