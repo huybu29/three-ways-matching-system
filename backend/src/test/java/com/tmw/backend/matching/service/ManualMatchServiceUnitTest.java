@@ -64,6 +64,7 @@ import com.tmw.backend.masterdata.api.ToleranceEvaluation;
 import com.tmw.backend.masterdata.api.ToleranceEvaluationApi;
 import com.tmw.backend.masterdata.api.TolerancePolicyApi;
 import com.tmw.backend.masterdata.api.TolerancePolicyInfo;
+import com.tmw.backend.matchexception.api.ExceptionFactoryService;
 import com.tmw.backend.matching.api.AllocationState;
 import com.tmw.backend.matching.api.MatchLifecycleApi;
 import com.tmw.backend.matching.api.MatchProposal;
@@ -112,6 +113,8 @@ class ManualMatchServiceUnitTest {
     private ToleranceExceptionEvaluator toleranceExceptionEvaluator;
     @Mock
     private TaxCheckApi taxCheckApi;
+    @Mock
+    private ExceptionFactoryService exceptionFactoryService;
 
     private ManualMatchService manualMatchService;
 
@@ -130,7 +133,8 @@ class ManualMatchServiceUnitTest {
                 toleranceEvaluationApi,
                 tolerancePolicyApi,
                 toleranceExceptionEvaluator,
-                taxCheckApi
+                taxCheckApi,
+                exceptionFactoryService
         );
         authenticateAs(MATCHER_ID, Set.of(Role.MATCHER));
     }

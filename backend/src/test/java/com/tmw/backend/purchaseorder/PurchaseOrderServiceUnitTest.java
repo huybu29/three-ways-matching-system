@@ -1,10 +1,12 @@
 package com.tmw.backend.purchaseorder;
 
-import com.tmw.backend.allocation.repository.PoLineCapacityRepository;
-import com.tmw.backend.audit.aop.AuditSnapshotMapper;
+import com.tmw.backend.allocation.api.CapacityAllocationService;
+import com.tmw.backend.allocation.api.CapacitySnapshot;
+import com.tmw.backend.audit.api.AuditSnapshotProvider;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
-import com.tmw.backend.masterdata.repository.SupplierRepository;
+import com.tmw.backend.common.etag.IfMatchContext;
+import com.tmw.backend.masterdata.api.SupplierApi;
 import com.tmw.backend.purchaseorder.api.PurchaseOrderLineCreated;
 import com.tmw.backend.purchaseorder.dto.CreatePurchaseOrderRequest;
 import com.tmw.backend.purchaseorder.dto.PurchaseOrderLineRequest;
@@ -14,6 +16,7 @@ import com.tmw.backend.purchaseorder.entity.PurchaseOrder;
 import com.tmw.backend.purchaseorder.entity.PurchaseOrderLine;
 import com.tmw.backend.purchaseorder.repository.PurchaseOrderRepository;
 import com.tmw.backend.purchaseorder.service.PurchaseOrderService;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -21,11 +24,16 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -40,16 +48,16 @@ class PurchaseOrderServiceUnitTest {
     private PurchaseOrderRepository purchaseOrderRepository;
 
     @Mock
-    private SupplierRepository supplierRepository;
+    private SupplierApi supplierApi;
 
     @Mock
-    private PoLineCapacityRepository capacityRepository;
+    private CapacityAllocationService capacityAllocationService;
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
 
     @Mock
-    private AuditSnapshotMapper snapshotMapper;
+    private AuditSnapshotProvider snapshotMapper;
 
     @InjectMocks
     private PurchaseOrderService purchaseOrderService;
@@ -81,7 +89,7 @@ class PurchaseOrderServiceUnitTest {
         );
 
         when(purchaseOrderRepository.existsByPoNumberIgnoreCase("PO-2026-001")).thenReturn(false);
-        when(supplierRepository.existsById(supplierId)).thenReturn(true);
+        when(supplierApi.existsById(supplierId)).thenReturn(true);
         when(purchaseOrderRepository.saveAndFlush(any(PurchaseOrder.class))).thenAnswer(invocation -> {
             PurchaseOrder po = invocation.getArgument(0);
             UUID poId = UUID.randomUUID();
@@ -91,7 +99,7 @@ class PurchaseOrderServiceUnitTest {
             }
             return po;
         });
-        when(capacityRepository.findAllByPoLineIdIn(any())).thenReturn(List.of());
+        when(capacityAllocationService.getSnapshots(any())).thenReturn(Map.of());
 
         PurchaseOrderResponse response = purchaseOrderService.create(request);
 
@@ -129,7 +137,7 @@ class PurchaseOrderServiceUnitTest {
         );
 
         when(purchaseOrderRepository.existsByPoNumberIgnoreCase("PO-2026-002")).thenReturn(false);
-        when(supplierRepository.existsById(supplierId)).thenReturn(false);
+        when(supplierApi.existsById(supplierId)).thenReturn(false);
 
         BusinessException ex = assertThrows(BusinessException.class, () -> purchaseOrderService.create(request));
         assertEquals(ErrorCode.RESOURCE_NOT_FOUND, ex.getErrorCode());
@@ -145,15 +153,38 @@ class PurchaseOrderServiceUnitTest {
         ReflectionTestUtils.setField(line, "id", lineId);
         po.addLine(line);
 
-        PoLineCapacity cap = new PoLineCapacity(lineId, new BigDecimal("10"), new BigDecimal("1000"));
+        CapacitySnapshot cap = new CapacitySnapshot(
+                lineId,
+                new BigDecimal("10"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("10"),
+                new BigDecimal("1000"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, new BigDecimal("1000")
+        );
         when(purchaseOrderRepository.findWithLinesById(poId)).thenReturn(Optional.of(po));
-        when(capacityRepository.findAllByPoLineIdIn(List.of(lineId))).thenReturn(List.of(cap));
+        when(capacityAllocationService.getSnapshots(List.of(lineId))).thenReturn(Map.of(lineId, cap));
+        when(snapshotMapper.toSnapshotMap(any())).thenReturn(Map.of());
         when(purchaseOrderRepository.saveAndFlush(po)).thenReturn(po);
 
+        ReflectionTestUtils.setField(po, "version", 3L);
+
+        setExpectedVersion(2L);
+        BusinessException stale = assertThrows(BusinessException.class, () -> purchaseOrderService.close(poId));
+        assertEquals(ErrorCode.VERSION_CONFLICT, stale.getErrorCode());
+
+        setExpectedVersion(3L);
         var closedResponse = purchaseOrderService.close(poId);
         assertEquals(PoStatus.CLOSED, closedResponse.status());
 
         BusinessException ex = assertThrows(BusinessException.class, () -> purchaseOrderService.close(poId));
         assertEquals(ErrorCode.INVALID_STATE_TRANSITION, ex.getErrorCode());
+    }
+
+    @AfterEach
+    void clearRequestContext() {
+        RequestContextHolder.resetRequestAttributes();
+    }
+
+    private static void setExpectedVersion(long version) {
+        ServletRequestAttributes attrs = new ServletRequestAttributes(new MockHttpServletRequest());
+        attrs.setAttribute(IfMatchContext.class.getName() + ".EXPECTED_VERSION", version, RequestAttributes.SCOPE_REQUEST);
+        RequestContextHolder.setRequestAttributes(attrs);
     }
 }

@@ -37,6 +37,20 @@ public record PurchaseOrderLineRequest(
         @DecimalMin(value = "0.0000", message = "Thuế suất (vat_rate) không được âm")
         @DecimalMax(value = "1.0000", message = "Thuế suất (vat_rate) tối đa là 1.0000")
         @JsonProperty("vat_rate")
-        BigDecimal vatRate
+        BigDecimal vatRate,
+
+        @Size(max = 100, message = "Nhóm hàng (item_category) tối đa 100 ký tự")
+        @JsonProperty("item_category")
+        String itemCategory
 ) {
+    public PurchaseOrderLineRequest(
+            Integer lineNo,
+            String itemCode,
+            String description,
+            BigDecimal orderedQty,
+            BigDecimal unitPrice,
+            BigDecimal vatRate
+    ) {
+        this(lineNo, itemCode, description, orderedQty, unitPrice, vatRate, null);
+    }
 }

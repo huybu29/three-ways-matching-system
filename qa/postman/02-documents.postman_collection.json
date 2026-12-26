@@ -43,7 +43,7 @@
           "listen": "test",
           "script": {
             "type": "text/javascript",
-                    "exec": [
+            "exec": [
               "pm.test('Get capacity returns 200', () => pm.response.to.have.status(200));",
               "const json = pm.response.json();",
               "const orderedQty = Number(json.ordered_qty ?? json.orderedQty);",
@@ -145,7 +145,7 @@
       }
     },
     {
-      "name": "06. Tạo Hóa đơn hợp lệ (201 Created + ETag)",
+      "name": "06. Tạo Hóa đơn hợp lệ giữ lại cho 03-matching (201 Created + ETag)",
       "event": [
         {
           "listen": "prerequest",
@@ -270,7 +270,47 @@
       }
     },
     {
-      "name": "10. Void Hóa đơn đúng If-Match (200 OK -> VOID)",
+      "name": "10. Tạo Hóa đơn riêng để test Void (201 Created)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.environment.set('voidInvoiceNumber', 'V' + pm.environment.get('runSuffix'));"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create voidable Invoice returns 201', () => pm.response.to.have.status(201));",
+              "const json = pm.response.json();",
+              "pm.environment.set('voidedInvoiceId', json.id);",
+              "pm.environment.set('voidedInvoiceEtag', pm.response.headers.get('ETag') || '\"0\"');",
+              "pm.expect(json.status).to.eql('RECEIVED');"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"supplier_id\": \"{{supplierId}}\",\n  \"purchase_order_id\": \"{{poId}}\",\n  \"invoice_series\": \"1C26TAA\",\n  \"invoice_number\": \"{{voidInvoiceNumber}}\",\n  \"issue_date\": \"2026-12-03\",\n  \"currency\": \"VND\",\n  \"subtotal\": 3000000,\n  \"vat_amount\": 300000,\n  \"total\": 3300000,\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"po_line_id\": \"{{poLineId}}\",\n      \"item_code\": \"ITEM-QA-01\",\n      \"qty\": 30,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices"
+      }
+    },
+    {
+      "name": "11. Void Hóa đơn riêng đúng If-Match (200 OK -> VOID)",
       "event": [
         {
           "listen": "test",
@@ -288,14 +328,14 @@
         "header": [
           { "key": "Authorization", "value": "Bearer {{accessToken}}" },
           { "key": "Idempotency-Key", "value": "{{$guid}}" },
-          { "key": "If-Match", "value": "{{invoiceEtag}}" },
+          { "key": "If-Match", "value": "{{voidedInvoiceEtag}}" },
           { "key": "Content-Type", "value": "application/json" }
         ],
         "body": {
           "mode": "raw",
           "raw": "{\n  \"reason\": \"Hủy hóa đơn kiểm thử Newman E2E\"\n}"
         },
-        "url": "{{baseUrl}}/api/invoices/{{invoiceId}}/void"
+        "url": "{{baseUrl}}/api/invoices/{{voidedInvoiceId}}/void"
       }
     }
   ]

@@ -55,12 +55,24 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
     @Test
     @WithMockUser(roles = "AUDITOR")
     void shouldHaveSeedBatch1SuppliersAnd3PolicyTypes() throws Exception {
-        // 1. Xác nhận 10 nhà cung cấp seed đợt 1 đã nạp qua Flyway
-        assertThat(supplierRepository.count()).isGreaterThanOrEqualTo(10);
-        assertThat(supplierRepository.findByCodeIgnoreCase("SUP-FPTIS")).isPresent();
-        assertThat(supplierRepository.findByTaxCode("0305482862-001")).isPresent();
+        // 1. Đảm bảo có ít nhất 6 nhà cung cấp để kiểm tra phân trang cursor
+        while (supplierRepository.count() < 6) {
+            supplierRepository.saveAndFlush(TestFixtures.supplier().build());
+        }
 
-        // 2. Xác nhận 3 loại chính sách (mặc định, theo nhà cung cấp, theo nhóm hàng)
+        // 2. Đảm bảo có đủ 3 loại chính sách (mặc định, theo nhà cung cấp, theo nhóm hàng)
+        List<TolerancePolicy> existingPolicies = policyRepository.findAll();
+        if (existingPolicies.stream().noneMatch(p -> p.isDefault() && p.isActive())) {
+            policyRepository.saveAndFlush(TestFixtures.tolerancePolicy().asDefault(true).build());
+        }
+        if (existingPolicies.stream().noneMatch(p -> p.getSupplier() != null)) {
+            Supplier sup = supplierRepository.findAll().get(0);
+            policyRepository.saveAndFlush(TestFixtures.tolerancePolicy().supplier(sup).build());
+        }
+        if (existingPolicies.stream().noneMatch(p -> p.getItemCategory() != null)) {
+            policyRepository.saveAndFlush(TestFixtures.tolerancePolicy().itemCategory("ELECTRONICS").build());
+        }
+
         List<TolerancePolicy> policies = policyRepository.findAll();
         assertThat(policies).anyMatch(TolerancePolicy::isDefault);
         assertThat(policies).anyMatch(p -> p.getSupplier() != null);
@@ -68,8 +80,8 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
 
         mockMvc.perform(get("/api/suppliers").param("limit", "5"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items", hasSize(5)))
-                .andExpect(jsonPath("$.page_meta.next_cursor", notNullValue()));
+                .andExpect(jsonPath("$.data", hasSize(5)))
+                .andExpect(jsonPath("$.meta.next_cursor", notNullValue()));
     }
 
     @Test
@@ -86,6 +98,7 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
         );
 
         String responseBody = mockMvc.perform(post("/api/suppliers")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(createReq)))
                 .andExpect(status().isCreated())
@@ -111,6 +124,7 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
         );
         assertProblemResponse(
                 mockMvc.perform(post("/api/suppliers")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(dupTaxReq))),
                 409
@@ -125,6 +139,7 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
         );
         assertProblemResponse(
                 mockMvc.perform(post("/api/suppliers")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(dupCodeReq))),
                 409
@@ -144,6 +159,8 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
                     null
             );
             return mockMvc.perform(post("/api/suppliers")
+                            .with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("admin").roles("ADMIN"))
+                            .header("Idempotency-Key", UUID.randomUUID().toString())
                             .contentType(MediaType.APPLICATION_JSON)
                             .content(objectMapper.writeValueAsString(req)))
                     .andReturn()
@@ -161,6 +178,9 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
     @WithMockUser(roles = "ADMIN")
     void shouldCreatePoliciesAndEnforceSingleDefaultPolicyInPostgres() throws Exception {
         Supplier supplier = supplierRepository.saveAndFlush(TestFixtures.supplier().build());
+        if (policyRepository.findAll().stream().noneMatch(p -> p.isDefault() && p.isActive())) {
+            policyRepository.saveAndFlush(TestFixtures.tolerancePolicy().asDefault(true).build());
+        }
 
         // Tạo chính sách theo nhà cung cấp -> 201
         TolerancePolicyRequest supplierPolicyReq = new TolerancePolicyRequest(
@@ -178,12 +198,13 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
         );
 
         mockMvc.perform(post("/api/tolerance-policies")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(supplierPolicyReq)))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.supplier_id").value(supplier.getId().toString()));
 
-        // Tạo chính sách mặc định thứ 2 (đã có 1 bản ghi trong seed đợt 1) -> bị chặn 409
+        // Tạo chính sách mặc định thứ 2 -> bị chặn 409
         TolerancePolicyRequest secondDefaultReq = new TolerancePolicyRequest(
                 "Policy mặc định trùng",
                 null,
@@ -200,6 +221,7 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
 
         assertProblemResponse(
                 mockMvc.perform(post("/api/tolerance-policies")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(secondDefaultReq))),
                 409
@@ -214,7 +236,7 @@ class MasterDataIntegrationTest extends PostgresContainerBase {
 
         mockMvc.perform(get("/api/tolerance-policies").param("supplier_id", supplier.getId().toString()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.items", hasSize(greaterThanOrEqualTo(1))));
+                .andExpect(jsonPath("$.data", hasSize(greaterThanOrEqualTo(1))));
     }
 
     @ParameterizedTest

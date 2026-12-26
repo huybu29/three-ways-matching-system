@@ -1,5 +1,8 @@
 package com.tmw.backend.matching.controller;
 
+import com.tmw.backend.matching.dto.MatchRunRequest;
+import org.springframework.web.bind.annotation.RequestBody;
+import jakarta.validation.Valid;
 import java.util.UUID;
 
 import org.springframework.http.HttpStatus;
@@ -28,10 +31,15 @@ public class MatchRunController {
     private final MatchRunService matchRunService;
 
     @PostMapping
-    @PreAuthorize("hasAnyRole('ADMIN', 'MATCHER')")
-    public ResponseEntity<MatchRunResponse> runAutoMatch(@PathVariable UUID invoiceId) {
+    @PreAuthorize("hasRole('MATCHER')")
+    public ResponseEntity<MatchRunResponse> runAutoMatch(
+            @PathVariable UUID invoiceId,
+            @Valid @RequestBody(required = false) MatchRunRequest request
+    ) {
         UUID actorId = resolveCurrentActorId();
-        MatchRunResponse response = matchRunService.runAutoMatch(invoiceId, actorId);
+        MatchRunResponse response = matchRunService.runAutoMatch(
+                invoiceId, actorId, request != null ? request : MatchRunRequest.AUTOMATIC
+        );
 
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.CREATED);
         if (response.toEtag() != null) {

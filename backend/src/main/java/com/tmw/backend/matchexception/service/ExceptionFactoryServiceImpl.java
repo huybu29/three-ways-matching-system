@@ -2,6 +2,7 @@ package com.tmw.backend.matchexception.service;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -158,16 +159,31 @@ public int autoCloseOpenExceptions(
     if (closableTypes != null && closableTypes.isEmpty()) {
         return 0;
     }
-    UUID effectiveActorId = (actorId != null) ? actorId : SYSTEM_ACTOR_ID;
-    String effectiveReason = (reason == null || reason.isBlank())
-            ? "Tự động đóng ngoại lệ sau khi đối chiếu lại thành công"
-            : reason.trim();
-
     List<MatchException> openExceptions = (closableTypes == null)
             ? exceptionRepository.findAllByInvoiceIdAndStatus(invoiceId, ExceptionStatus.OPEN)
             : exceptionRepository.findAllByInvoiceIdAndStatusAndExceptionTypeIn(
                     invoiceId, ExceptionStatus.OPEN, closableTypes
             );
+    return waiveAll(openExceptions, actorId, reason);
+}
+
+@Override
+@Transactional
+public int waiveOpenExceptions(Collection<UUID> exceptionIds, UUID actorId, String reason) {
+    if (exceptionIds == null || exceptionIds.isEmpty()) {
+        return 0;
+    }
+    List<MatchException> openExceptions = exceptionRepository.findAllById(exceptionIds).stream()
+            .filter(ex -> ex.getStatus() == ExceptionStatus.OPEN)
+            .toList();
+    return waiveAll(openExceptions, actorId, reason);
+}
+
+private int waiveAll(List<MatchException> openExceptions, UUID actorId, String reason) {
+    UUID effectiveActorId = (actorId != null) ? actorId : SYSTEM_ACTOR_ID;
+    String effectiveReason = (reason == null || reason.isBlank())
+            ? "Tự động đóng ngoại lệ sau khi đối chiếu lại thành công"
+            : reason.trim();
 
     if (openExceptions.isEmpty()) {
         return 0;

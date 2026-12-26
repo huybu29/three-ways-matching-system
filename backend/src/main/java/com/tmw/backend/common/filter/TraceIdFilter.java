@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
 public class TraceIdFilter extends OncePerRequestFilter {
 
     public static final String TRACE_ID_MDC_KEY = "traceId";
+    public static final String TRACE_ID_SNAKE_MDC_KEY = "trace_id";
     public static final String TRACE_ID_HEADER = "X-Trace-Id";
     private static final String FALLBACK_REQUEST_ID_HEADER = "X-Request-ID";
 
@@ -34,12 +35,14 @@ public class TraceIdFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
         String traceId = resolveOrGenerateTraceId(request);
         MDC.put(TRACE_ID_MDC_KEY, traceId);
+        MDC.put(TRACE_ID_SNAKE_MDC_KEY, traceId);
         response.setHeader(TRACE_ID_HEADER, traceId);
 
         try {
             filterChain.doFilter(request, response);
         } finally {
             MDC.remove(TRACE_ID_MDC_KEY);
+            MDC.remove(TRACE_ID_SNAKE_MDC_KEY);
         }
     }
 

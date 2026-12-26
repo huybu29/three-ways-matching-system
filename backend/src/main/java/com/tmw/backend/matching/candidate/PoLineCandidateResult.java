@@ -18,6 +18,7 @@ public record PoLineCandidateResult(
         UUID poLineId,
         int lineNo,
         String itemCode,
+        String itemCategory,
         String description,
         BigDecimal orderedQty,
         BigDecimal unitPrice,

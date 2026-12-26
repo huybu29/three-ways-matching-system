@@ -28,4 +28,21 @@ public interface ToleranceEvaluationApi {
             BigDecimal amountVariance,
             boolean grnPresent
     );
+
+    /**
+     * Như {@link #evaluate} nhưng dùng chính sách do người dùng chỉ định. Chính sách phải đang hoạt động, áp dụng
+     * được cho NCC và giá trị chứng từ, và không lỏng hơn chính sách hệ thống tự chọn ở bất kỳ tiêu chí nào:
+     * người đối chiếu không được tự nới dung sai để né ngoại lệ. Dòng ngoài nhóm hàng của chính sách
+     * vẫn dùng chính sách tự chọn. {@code requestedPolicyId = null} tương đương tự chọn.
+     */
+    ToleranceEvaluation evaluateWithPolicy(
+            UUID requestedPolicyId,
+            UUID supplierId,
+            String itemCategory,
+            BigDecimal documentAmount,
+            BigDecimal qtyVariancePct,
+            BigDecimal priceVariancePct,
+            BigDecimal amountVariance,
+            boolean grnPresent
+    );
 }

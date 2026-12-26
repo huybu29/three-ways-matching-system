@@ -22,6 +22,7 @@ public record PurchaseOrderResponse(
         CurrencyCode currency,
         @JsonProperty("total_amount") BigDecimal totalAmount,
         PoStatus status,
+        Long version,
         @JsonProperty("created_at") Instant createdAt,
         @JsonProperty("updated_at") Instant updatedAt,
         List<PurchaseOrderLineResponse> lines
@@ -40,6 +41,7 @@ public record PurchaseOrderResponse(
                 po.getCurrency(),
                 po.getTotalAmount(),
                 po.getStatus(),
+                po.getVersion(),
                 po.getCreatedAt(),
                 po.getUpdatedAt(),
                 lineResponses
@@ -55,6 +57,7 @@ public record PurchaseOrderResponse(
                 po.getCurrency(),
                 po.getTotalAmount(),
                 po.getStatus(),
+                po.getVersion(),
                 po.getCreatedAt(),
                 po.getUpdatedAt(),
                 null

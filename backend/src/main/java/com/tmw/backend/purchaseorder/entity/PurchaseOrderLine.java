@@ -45,6 +45,10 @@ public class PurchaseOrderLine extends BaseEntity {
     @Column(name = "item_code", nullable = false, length = 100)
     private String itemCode;
 
+    /** Nhóm hàng để chọn chính sách dung sai; null nếu không phân nhóm. */
+    @Column(name = "item_category", length = 100)
+    private String itemCategory;
+
     @Column(name = "description", length = 500)
     private String description;
 
@@ -64,6 +68,18 @@ public class PurchaseOrderLine extends BaseEntity {
             BigDecimal orderedQty,
             BigDecimal unitPrice,
             BigDecimal vatRate
+    ) {
+        this(lineNo, itemCode, description, orderedQty, unitPrice, vatRate, null);
+    }
+
+    public PurchaseOrderLine(
+            Integer lineNo,
+            String itemCode,
+            String description,
+            BigDecimal orderedQty,
+            BigDecimal unitPrice,
+            BigDecimal vatRate,
+            String itemCategory
     ) {
         if (lineNo == null || lineNo <= 0) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Số thứ tự dòng (line_no) phải lớn hơn 0");
@@ -93,6 +109,9 @@ public class PurchaseOrderLine extends BaseEntity {
         this.orderedQty = orderedQty.setScale(4, RoundingMode.HALF_UP);
         this.unitPrice = unitPrice.setScale(4, RoundingMode.HALF_UP);
         this.vatRate = normalizedVat;
+        this.itemCategory = (itemCategory == null || itemCategory.isBlank())
+                ? null
+                : itemCategory.trim().toUpperCase(Locale.ROOT);
     }
 
     public void assignTo(PurchaseOrder purchaseOrder) {

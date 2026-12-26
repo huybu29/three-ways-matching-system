@@ -39,7 +39,7 @@ public class MatchController {
     private final ManualMatchService manualMatchService;
 
     @PostMapping
-    @PreAuthorize("hasAnyRole('ADMIN', 'MATCHER')")
+    @PreAuthorize("hasRole('MATCHER')")
     public ResponseEntity<MatchProposalResponse> createManualMatch(
             @Valid @RequestBody ManualMatchRequest request
     ) {
@@ -75,7 +75,7 @@ public class MatchController {
 
     @PostMapping("/{matchId}/cancel")
     @RequireIfMatch
-    @PreAuthorize("hasAnyRole('ADMIN', 'MATCHER', 'APPROVER')")
+    @PreAuthorize("hasAnyRole('MATCHER', 'APPROVER')")
     public ResponseEntity<MatchProposalResponse> cancel(
             @PathVariable UUID matchId,
             @Valid @RequestBody(required = false) CancelMatchRequest request

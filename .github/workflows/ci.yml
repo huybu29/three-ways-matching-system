@@ -1,4 +1,83 @@
-qa-newman-e2e:
+name: Monorepo CI Gate
+
+on:
+  push:
+    branches: [ "develop", "main" ]
+  pull_request:
+    branches: [ "develop", "main" ]
+
+jobs:
+  backend-build-and-test:
+    name: Backend Unit, Integration & ArchUnit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run Maven Test Suite
+        working-directory: backend
+        run: mvn -B test
+
+      - name: Upload Backend Surefire Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-surefire-reports
+          path: backend/target/surefire-reports/*.xml
+
+  frontend-verify:
+    name: Frontend Lint & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install, Lint & Build
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run build
+
+  allocation-concurrency-gate:
+    name: Allocation Concurrency Gate (Testcontainers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Run allocation unit & Testcontainers concurrency tests (20-50 threads)
+        working-directory: backend
+        run: >-
+          mvn -B test
+          -Dtest=AllocationUnitTest,AllocationMetricsTest,CapacityConcurrency30ThreadsIntegrationTest,CapacityEngineConcurrencyIntegrationTest,CapacityConcurrencySpikeTest,Hikari50ThreadsConcurrencyTest
+
+      - name: Upload Surefire reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: allocation-concurrency-surefire
+          path: backend/target/surefire-reports/*.xml
+
+  qa-newman-e2e:
     name: QA Postman / Newman E2E Suite
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -17,17 +96,6 @@ qa-newman-e2e:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli --no-auth-warning -a twm_redis_2026 ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
-        env:
-          REDIS_ARGS: "--requirepass twm_redis_2026"
 
     steps:
       - uses: actions/checkout@v4
@@ -52,12 +120,10 @@ qa-newman-e2e:
       - name: Boot Backend & Wait for Healthcheck
         working-directory: backend
         env:
+          SPRING_PROFILES_ACTIVE: local
           SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/three_way_matching
           SPRING_DATASOURCE_USERNAME: twm_admin
           SPRING_DATASOURCE_PASSWORD: twm_secret_2026
-          SPRING_DATA_REDIS_HOST: localhost
-          SPRING_DATA_REDIS_PORT: 6379
-          SPRING_DATA_REDIS_PASSWORD: twm_redis_2026
           APP_JWT_SECRET: ci-super-secret-jwt-key-minimum-32-bytes-long
         run: |
           nohup java -jar target/*.jar > backend.log 2>&1 &
@@ -95,12 +161,14 @@ qa-newman-e2e:
             --export-environment qa/postman/ci.postman_environment.json \
             --reporters cli,junit \
             --reporter-junit-export reports/newman-03-matching.xml
+
       - name: Run 04 - Approval, Posting & Exceptions E2E Collection
         run: |
           newman run qa/postman/04-approval-posting-exceptions.postman_collection.json \
             -e qa/postman/ci.postman_environment.json \
             --reporters cli,junit \
-            --reporter-junit-export qa/reports/04-approval-posting-exceptions.xml
+            --reporter-junit-export reports/newman-04-approval-posting-exceptions.xml
+
       - name: Print Backend Log on Failure
         if: failure()
         run: |
@@ -114,28 +182,3 @@ qa-newman-e2e:
         with:
           name: newman-e2e-reports
           path: reports/*.xml
-allocation-concurrency-gate:
-    name: Allocation Concurrency Gate (Testcontainers)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
-
-      - name: Run allocation unit & Testcontainers concurrency tests (20-50 threads)
-        working-directory: backend
-        run: >-
-          mvn -B test
-          -Dtest=AllocationUnitTest,AllocationMetricsTest,CapacityConcurrency30ThreadsIntegrationTest,CapacityEngineConcurrencyIntegrationTest,CapacityConcurrencySpikeTest,Hikari50ThreadsConcurrencyTest
-
-      - name: Upload Surefire reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: allocation-concurrency-surefire
-          path: backend/target/surefire-reports/*.xml

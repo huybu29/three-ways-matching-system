@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 import org.springframework.stereotype.Component;
 
@@ -58,6 +59,7 @@ public class AutoMatchingStrategy implements MatchingStrategy {
     public enum LineIssueType {
         MISSING_PO,
         MISSING_GRN,
+        QTY_VARIANCE,
         CAPACITY_EXCEEDED
     }
 
@@ -202,6 +204,14 @@ public class AutoMatchingStrategy implements MatchingStrategy {
      * - Phân biệt rõ MISSING_PO, CAPACITY_EXCEEDED và MISSING_GRN; không làm hỏng transaction PostgreSQL.
      */
     public AllocationPlan planAllocations(List<LineCandidateBundle> bundles, boolean requireGrn) {
+        return planAllocations(bundles, invoiceLine -> requireGrn);
+    }
+
+    /** Yêu cầu GRN được quyết định theo từng dòng, vì mỗi nhóm hàng có thể áp chính sách khác nhau. */
+    public AllocationPlan planAllocations(
+            List<LineCandidateBundle> bundles,
+            Predicate<InvoiceLineInfo> requireGrnForLine
+    ) {
         if (bundles == null || bundles.isEmpty()) {
             return new AllocationPlan(List.of(), List.of());
         }
@@ -230,6 +240,7 @@ public class AutoMatchingStrategy implements MatchingStrategy {
             if (requiredQty.signum() <= 0) {
                 continue;
             }
+            boolean requireGrn = requireGrnForLine.test(invLine);
 
             List<PoLineCandidateResult> candidates = bundle.candidates();
             if (candidates == null || candidates.isEmpty()) {
@@ -273,6 +284,24 @@ public class AutoMatchingStrategy implements MatchingStrategy {
             BigDecimal totalEffectiveGrnLeft = candidates.stream()
                     .map(c -> poEffectiveGrnLedger.getOrDefault(c.poLineId(), ZERO_QTY))
                     .reduce(ZERO_QTY, BigDecimal::add);
+
+            // Đã nhập kho nhưng hóa đơn nhiều hơn -> lệch số lượng; chưa còn hàng nhập nào -> thiếu GRN
+            if (requireGrn && totalEffectiveGrnLeft.signum() > 0
+                    && totalEffectiveGrnLeft.compareTo(requiredQty) < 0) {
+                issues.add(new LineIssue(
+                        invLine,
+                        LineIssueType.QTY_VARIANCE,
+                        top,
+                        requiredQty,
+                        totalEffectiveGrnLeft,
+                        String.format(
+                                "Dòng %d (%s): số lượng hóa đơn %s vượt số lượng đã nhập kho chưa đối chiếu %s",
+                                invLine.lineNo(), invLine.itemCode(),
+                                requiredQty.toPlainString(), totalEffectiveGrnLeft.toPlainString()
+                        )
+                ));
+                continue;
+            }
 
             if (requireGrn && totalEffectiveGrnLeft.compareTo(requiredQty) < 0) {
                 issues.add(new LineIssue(

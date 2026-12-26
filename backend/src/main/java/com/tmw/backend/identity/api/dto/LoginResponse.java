@@ -1,11 +1,14 @@
 package com.tmw.backend.identity.api.dto;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 public record LoginResponse(
         @JsonProperty("access_token")
         String accessToken,
 
+        /** Hệ thống chưa hỗ trợ refresh token; trường này chỉ xuất hiện khi có giá trị thật. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
         @JsonProperty("refresh_token")
         String refreshToken,
 

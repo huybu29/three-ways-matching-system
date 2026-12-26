@@ -15,6 +15,7 @@ public record PoLineCandidateInfo(
         UUID poLineId,
         Integer lineNo,
         String itemCode,
+        String itemCategory,
         String description,
         BigDecimal orderedQty,
         BigDecimal unitPrice,

@@ -68,7 +68,7 @@ public class InvoiceController {
 
     @PostMapping("/{invoiceId}/void")
     @RequireIfMatch
-    @PreAuthorize("hasAnyRole('ADMIN', 'MATCHER', 'APPROVER')")
+    @PreAuthorize("hasAnyRole('ADMIN', 'APPROVER')")
     public ResponseEntity<InvoiceResponse> voidInvoice(
             @PathVariable UUID invoiceId,
             @Valid @RequestBody VoidInvoiceRequest request

@@ -24,4 +24,12 @@ public interface PurchaseOrderApi {
             LocalDate orderDateTo,
             int limit
     );
+
+    /**
+     * Dòng PO đúng NCC và mã hàng nhưng đã dùng hết hạn mức số lượng. Dùng để phân biệt
+     * "vượt hạn mức" với "không có PO" khi {@link #searchOpenCandidates} không trả ứng viên nào.
+     */
+    Optional<PoLineCandidateInfo> findExhaustedCandidate(
+            UUID poIdRef, UUID poLineHint, UUID supplierId, String itemCode
+    );
 }

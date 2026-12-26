@@ -40,9 +40,7 @@ export function AppProviders({ children }: { children: ReactNode }) {
 
   if (!mockReady) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">
-        Đang khởi tạo môi trường giả lập API...
-      </div>
+      <p className="p-10 text-ink-soft">Đang khởi tạo dữ liệu giả lập…</p>
     );
   }
 

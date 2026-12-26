@@ -7,6 +7,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import org.springframework.cache.annotation.CacheEvict;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
@@ -63,6 +64,12 @@ public class TolerancePolicyService implements TolerancePolicyApi {
                         ErrorCode.NOT_FOUND,
                         "Không tìm thấy chính sách dung sai: " + policyId
                 ));
+    }
+
+    /** Dựng DTO ngay trong giao dịch vì nhà cung cấp của chính sách được nạp trễ. */
+    @Transactional(readOnly = true)
+    public TolerancePolicyResponse getDtoById(UUID policyId) {
+        return TolerancePolicyResponse.from(getById(policyId));
     }
 
     @Transactional
@@ -184,7 +191,14 @@ public class TolerancePolicyService implements TolerancePolicyApi {
         boolean isActive = request.active() == null || request.active();
 
         if (isActive && isDefault) {
-            deactivateOtherDefaultPolicies(null);
+            boolean activeDefaultExists = policyRepository.findByActiveTrue().stream()
+                    .anyMatch(TolerancePolicy::isDefault);
+            if (activeDefaultExists) {
+                throw new BusinessException(
+                        ErrorCode.DUPLICATE_RESOURCE,
+                        "Đã tồn tại chính sách dung sai mặc định đang hoạt động"
+                );
+            }
         }
 
         TolerancePolicy policy = new TolerancePolicy(
@@ -204,7 +218,14 @@ public class TolerancePolicyService implements TolerancePolicyApi {
             policy.deactivate();
         }
 
-        return policyRepository.saveAndFlush(policy);
+        try {
+            return policyRepository.saveAndFlush(policy);
+        } catch (DataIntegrityViolationException ex) {
+            throw new BusinessException(
+                    ErrorCode.DUPLICATE_RESOURCE,
+                    "Đã tồn tại chính sách dung sai mặc định đang hoạt động"
+            );
+        }
     }
 
     private TolerancePolicy updateInternal(UUID policyId, TolerancePolicyRequest request) {
@@ -260,16 +281,11 @@ public class TolerancePolicyService implements TolerancePolicyApi {
 
         if (isActive) {
             policy.activate();
+        } else {
+            policy.deactivate();
         }
 
         return policyRepository.saveAndFlush(policy);
-    }
-
-    private void deactivateOtherDefaultPolicies(UUID excludePolicyId) {
-        policyRepository.findByActiveTrue().stream()
-                .filter(TolerancePolicy::isDefault)
-                .filter(p -> excludePolicyId == null || !p.getId().equals(excludePolicyId))
-                .forEach(TolerancePolicy::deactivate);
     }
 
     private Supplier resolveSupplier(UUID supplierId) {

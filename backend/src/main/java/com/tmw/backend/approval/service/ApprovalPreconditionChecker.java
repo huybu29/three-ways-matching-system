@@ -87,5 +87,7 @@ public class ApprovalPreconditionChecker {
                     )
             );
         }
+
+        invoiceApi.assertFullyMatched(proposal.invoiceId());
     }
 }

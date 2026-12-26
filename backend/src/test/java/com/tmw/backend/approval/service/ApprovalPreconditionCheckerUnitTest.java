@@ -14,6 +14,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -79,6 +80,23 @@ class ApprovalPreconditionCheckerUnitTest {
                     assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION);
                     assertThat(ex.getMessage()).contains("PRICE_VARIANCE");
                 });
+    }
+
+    @Test
+    void shouldBlockApprovalWhenInvoiceIsNotFullyMatched() {
+        UUID invoiceId = UUID.randomUUID();
+        MatchProposal proposal = sampleProposal(UUID.randomUUID(), invoiceId, MatchStatus.PROPOSED);
+        InvoiceInfo invoice = sampleInvoice(invoiceId, InvoiceStatus.MATCHED);
+
+        when(invoiceApi.findById(invoiceId)).thenReturn(Optional.of(invoice));
+        when(matchExceptionQueryApi.findTypesByInvoiceIdAndStatus(invoiceId, ExceptionStatus.OPEN))
+                .thenReturn(List.of());
+        doThrow(new BusinessException(ErrorCode.INVALID_STATE_TRANSITION, "dòng 1 còn 90"))
+                .when(invoiceApi).assertFullyMatched(invoiceId);
+
+        assertThatThrownBy(() -> checker.assertCanApprove(proposal))
+                .isInstanceOfSatisfying(BusinessException.class, ex ->
+                        assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.INVALID_STATE_TRANSITION));
     }
 
     @ParameterizedTest

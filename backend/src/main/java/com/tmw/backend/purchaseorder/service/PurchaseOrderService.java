@@ -22,6 +22,7 @@ import com.tmw.backend.audit.api.AuditSnapshotProvider;
 import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
+import com.tmw.backend.common.etag.IfMatchContext;
 import com.tmw.backend.common.pagination.CursorCodec;
 import com.tmw.backend.common.pagination.CursorResponse;
 import com.tmw.backend.masterdata.api.SupplierApi;
@@ -44,7 +45,7 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class PurchaseOrderService implements PurchaseOrderApi {
 
-    private static final Sort ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
+    private static final Sort ORDER = Sort.by(Sort.Direction.DESC, "createdAt", "id");
 
     private final PurchaseOrderRepository purchaseOrderRepository;
     private final SupplierApi supplierApi;
@@ -90,7 +91,8 @@ public class PurchaseOrderService implements PurchaseOrderApi {
                         line.getPurchaseOrder().getCurrency() != null
                                 ? line.getPurchaseOrder().getCurrency().name()
                                 : null,
-                        line.getVatRate()
+                        line.getVatRate(),
+                        line.getItemCategory()
                 ))
                 .toList();
     }
@@ -117,6 +119,16 @@ public class PurchaseOrderService implements PurchaseOrderApi {
                 orderDateTo,
                 PageRequest.of(0, limit)
         );
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Optional<PoLineCandidateInfo> findExhaustedCandidate(
+            UUID poIdRef, UUID poLineHint, UUID supplierId, String itemCode
+    ) {
+        return purchaseOrderRepository.searchExhaustedCandidates(
+                poIdRef, poLineHint, supplierId, itemCode, PageRequest.of(0, 1)
+        ).stream().findFirst();
     }
 
     @Transactional
@@ -171,10 +183,10 @@ public class PurchaseOrderService implements PurchaseOrderApi {
         if (cursor != null && !cursor.isBlank()) {
             CursorCodec.CompositeCursor c = CursorCodec.decodeCompositeCursor(cursor);
             spec = spec.and((root, query, cb) -> cb.or(
-                    cb.greaterThan(root.get("createdAt"), c.timestamp()),
+                    cb.lessThan(root.get("createdAt"), c.timestamp()),
                     cb.and(
                             cb.equal(root.get("createdAt"), c.timestamp()),
-                            cb.greaterThan(root.get("id"), c.id())
+                            cb.lessThan(root.get("id"), c.id())
                     )
             ));
         }
@@ -273,7 +285,8 @@ public class PurchaseOrderService implements PurchaseOrderApi {
                     lineReq.description(),
                     lineReq.orderedQty(),
                     lineReq.unitPrice(),
-                    lineReq.vatRate()
+                    lineReq.vatRate(),
+                    lineReq.itemCategory()
             );
             po.addLine(line);
         }
@@ -289,6 +302,8 @@ public class PurchaseOrderService implements PurchaseOrderApi {
                         ErrorCode.NOT_FOUND,
                         "Không tìm thấy đơn đặt hàng: " + poId
                 ));
+
+        IfMatchContext.verifyVersion(po.getVersion());
 
         if (po.getStatus() == PoStatus.CLOSED) {
             throw new BusinessException(

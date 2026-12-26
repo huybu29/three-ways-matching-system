@@ -21,8 +21,10 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -48,6 +50,10 @@ public class GlobalExceptionHandler {
     private static final String SQLSTATE_DEADLOCK_DETECTED = "40P01";
     private static final String SQLSTATE_SERIALIZATION_FAILURE = "40001";
     private static final String SQLSTATE_QUERY_CANCELED = "57014";
+    private static final String SQLSTATE_UNIQUE_VIOLATION = "23505";
+
+    private static final String INVOICE_NATURAL_KEY_INDEX = "uq_invoice_active_natural_key";
+    private static final String ACTIVE_MATCH_INDEX = "uq_match_one_active_per_invoice";
 
     private static final int RETRY_AFTER_DEADLOCK_SECONDS = 1;
     private static final int RETRY_AFTER_LOCK_SECONDS = 2;
@@ -141,6 +147,17 @@ public class GlobalExceptionHandler {
             return buildResponse(err.getStatus(), problem, traceId, null);
         }
         return buildValidationResponse("Thiếu header bắt buộc: " + ex.getHeaderName(), null, request);
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    public ResponseEntity<ProblemDetailResponse> handleMissingParameter(
+            MissingServletRequestParameterException ex, HttpServletRequest request
+    ) {
+        return buildValidationResponse(
+                "Thiếu tham số bắt buộc: " + ex.getParameterName(),
+                List.of(new ProblemFieldError(ex.getParameterName(), "Tham số bắt buộc")),
+                request
+        );
     }
 
     @ExceptionHandler({ObjectOptimisticLockingFailureException.class, OptimisticLockException.class})
@@ -276,6 +293,14 @@ public class GlobalExceptionHandler {
         if (mappedLockError != null) {
             return mappedLockError;
         }
+        ResponseEntity<ProblemDetailResponse> mappedDuplicate = mapUniqueViolationIfMatched(ex, request);
+        if (mappedDuplicate != null) {
+            return mappedDuplicate;
+        }
+        // Lỗi phía client do Spring MVC phát hiện (sai method, sai Content-Type...) giữ nguyên mã 4xx
+        if (ex instanceof ErrorResponse springError && springError.getStatusCode().is4xxClientError()) {
+            return buildSpringClientError(springError, request);
+        }
 
         String traceId = resolveTraceId(request);
         log.error("Unhandled exception [traceId={}, uri={}]", traceId, request.getRequestURI(), ex);
@@ -291,6 +316,62 @@ public class GlobalExceptionHandler {
                 .build();
 
         return buildResponse(HttpStatus.INTERNAL_SERVER_ERROR, problem, traceId, null);
+    }
+
+    /**
+     * Hai request trùng gửi đồng thời cùng qua được bước kiểm tra ở tầng ứng dụng, request đến sau
+     * bị ràng buộc UNIQUE của DB chặn: đây là xung đột dữ liệu (409), không phải lỗi hệ thống.
+     */
+    private ResponseEntity<ProblemDetailResponse> mapUniqueViolationIfMatched(
+            Throwable ex, HttpServletRequest request
+    ) {
+        SQLException sqlException = findSqlException(ex);
+        if (sqlException == null || !SQLSTATE_UNIQUE_VIOLATION.equals(sqlException.getSQLState())) {
+            return null;
+        }
+        String message = String.valueOf(sqlException.getMessage());
+        BusinessException mapped;
+        if (message.contains(INVOICE_NATURAL_KEY_INDEX)) {
+            mapped = new BusinessException(
+                    ErrorCode.DUPLICATE_INVOICE,
+                    "Hóa đơn trùng lặp: mã số thuế, ký hiệu và số hóa đơn đã tồn tại trong hệ thống"
+            );
+        } else if (message.contains(ACTIVE_MATCH_INDEX)) {
+            mapped = new BusinessException(
+                    ErrorCode.INVALID_STATE_TRANSITION,
+                    "Hóa đơn đã có một đối chiếu đang hoạt động"
+            );
+        } else {
+            mapped = new BusinessException(
+                    ErrorCode.DUPLICATE_RESOURCE,
+                    "Dữ liệu vừa gửi trùng với một bản ghi đã tồn tại"
+            );
+        }
+        log.warn("Unique violation mapped [traceId={}, uri={}, code={}]: {}",
+                resolveTraceId(request), request.getRequestURI(), mapped.getErrorCode().getCode(), message);
+        return handleBusinessException(mapped, request);
+    }
+
+    private ResponseEntity<ProblemDetailResponse> buildSpringClientError(
+            ErrorResponse springError, HttpServletRequest request
+    ) {
+        HttpStatus status = HttpStatus.valueOf(springError.getStatusCode().value());
+        String traceId = resolveTraceId(request);
+        ProblemDetailResponse problem = ProblemDetailResponse.builder()
+                .type(buildTypeUri(status.name()))
+                .title(status.getReasonPhrase())
+                .status(status.value())
+                .code(status.name())
+                .detail(springError.getBody().getDetail())
+                .instance(request.getRequestURI())
+                .traceId(traceId)
+                .build();
+
+        return ResponseEntity.status(status)
+                .headers(springError.getHeaders())
+                .contentType(PROBLEM_JSON)
+                .header(TraceIdFilter.TRACE_ID_HEADER, traceId)
+                .body(problem);
     }
 
     private ResponseEntity<ProblemDetailResponse> mapBySqlStateIfMatched(Throwable ex, HttpServletRequest request) {
@@ -354,13 +435,18 @@ public class GlobalExceptionHandler {
     }
 
     private String findPostgresSqlState(Throwable throwable) {
+        SQLException sqlException = findSqlException(throwable);
+        return sqlException != null ? sqlException.getSQLState() : null;
+    }
+
+    private SQLException findSqlException(Throwable throwable) {
         Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         Throwable current = throwable;
         while (current != null && visited.add(current)) {
             if (current instanceof SQLException sqlEx) {
                 String state = sqlEx.getSQLState();
                 if (state != null && !state.isBlank()) {
-                    return state;
+                    return sqlEx;
                 }
             }
             current = current.getCause();

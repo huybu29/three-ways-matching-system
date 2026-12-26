@@ -123,9 +123,9 @@ public class ToleranceExceptionEvaluator {
         }
 
         UUID policyId = evaluation.policyId() != null ? evaluation.policyId() : (policy != null ? policy.id() : null);
-        BigDecimal qtyThreshold = policy != null ? policy.qtyTolerancePct() : null;
-        BigDecimal priceThreshold = policy != null ? policy.priceTolerancePct() : null;
-        BigDecimal amountThreshold = policy != null ? policy.amountToleranceAbs() : null;
+        BigDecimal qtyThreshold = policy != null ? policy.qtyTolerancePct() : evaluation.qtyTolerancePct();
+        BigDecimal priceThreshold = policy != null ? policy.priceTolerancePct() : evaluation.priceTolerancePct();
+        BigDecimal amountThreshold = policy != null ? policy.amountToleranceAbs() : evaluation.amountToleranceAbs();
 
         List<CreateMatchExceptionCommand> commands = new ArrayList<>();
 

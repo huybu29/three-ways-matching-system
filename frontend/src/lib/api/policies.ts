@@ -13,7 +13,7 @@ export interface TolerancePolicyDto {
   amount_tolerance_abs: string;
   require_grn: boolean;
   is_default: boolean;
-  active: boolean;
+  is_active: boolean;
   version: number;
   created_at: string;
 }
@@ -29,12 +29,12 @@ export interface TolerancePolicyPayload {
   amount_tolerance_abs?: string;
   require_grn: boolean;
   is_default: boolean;
-  active: boolean;
+  is_active: boolean;
 }
 
 export async function listPolicies(params?: {
   supplier_id?: string;
-  active?: boolean;
+  is_active?: boolean;
   limit?: number;
   cursor?: string;
 }): Promise<CursorResponse<TolerancePolicyDto>> {

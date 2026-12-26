@@ -1,6 +1,9 @@
 
 package com.tmw.backend.matching.service;
 
+import com.tmw.backend.matchexception.api.MatchExceptionDto;
+import java.util.stream.Collectors;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -77,8 +80,13 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
         if (invoice.status() != InvoiceStatus.MATCHING) {
          invoiceLifecycleApi.markMatching(invoice.id());
      }
-     invoiceLifecycleApi.markMatched(invoice.id());
-     return match.toProposal();
+        List<MatchExceptionDto> open = exceptionFactoryService.findOpenByInvoiceId(invoice.id());
+        if (open.isEmpty() && !match.isHasVarianceException()) {
+            invoiceLifecycleApi.markMatched(invoice.id());
+        } else {
+            invoiceLifecycleApi.markException(invoice.id(), buildExceptionReason(open));
+        }
+        return match.toProposal();
     }
 
     @Override
@@ -129,11 +137,22 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
         Match match = loadMatchWithLinesOrThrow(matchId);
         captureBefore(match);
 
+        match.markHeaderReleased(); // PHẢI đặt trước matchStateMachine.cancel()
         matchStateMachine.cancel(match, actorId, reason);
         exceptionFactoryService.dismissOpenExceptionsByMatchId(matchId, reason);
         invoiceLifecycleApi.resetToReceived(match.getInvoiceId());
         Match saved = matchProposalRepository.saveAndFlush(match);
         return saved.toProposal();
+    }
+
+    private static String buildExceptionReason(List<MatchExceptionDto> open) {
+        String types = open.stream()
+                .map(ex -> ex.exceptionType().name())
+                .distinct()
+                .collect(Collectors.joining(", "));
+        return types.isEmpty()
+                ? "Phát hiện chênh lệch ngoài dung sai khi ghép thủ công"
+                : String.format("Phát hiện %d ngoại lệ khi ghép thủ công: %s", open.size(), types);
     }
 
     private void captureBefore(Match match) {
@@ -148,7 +167,7 @@ public class MatchLifecycleServiceImpl implements MatchLifecycleApi {
         }
         return matchProposalRepository.findWithLinesById(matchId)
                 .orElseThrow(() -> new BusinessException(
-                        ErrorCode.RESOURCE_NOT_FOUND,
+                        ErrorCode.NOT_FOUND,
                         "Không tìm thấy bản ghi đối chiếu (Match): " + matchId
                 ));
     }

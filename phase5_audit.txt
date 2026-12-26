@@ -1,0 +1,141 @@
+﻿=== 1. Existing Audit, Report & Reconciliation files ===
+backend\src\main\java\com\tmw\backend\audit\aop\AuditAspect.java
+backend\src\main\java\com\tmw\backend\audit\aop\AuditSnapshotMapper.java
+backend\src\main\java\com\tmw\backend\audit\api\AuditContext.java
+backend\src\main\java\com\tmw\backend\audit\api\AuditContextHolder.java
+backend\src\main\java\com\tmw\backend\audit\api\Audited.java
+backend\src\main\java\com\tmw\backend\audit\api\AuditLogCapturedEvent.java
+backend\src\main\java\com\tmw\backend\audit\api\AuditLogPublisher.java
+backend\src\main\java\com\tmw\backend\audit\api\AuditSnapshotProvider.java
+backend\src\main\java\com\tmw\backend\audit\entity\Auditable.java
+backend\src\main\java\com\tmw\backend\audit\entity\AuditLog.java
+backend\src\main\java\com\tmw\backend\audit\listener\AuditLogEventListener.java
+backend\src\main\java\com\tmw\backend\audit\repository\AuditLogRepository.java
+backend\src\main\java\com\tmw\backend\audit\web\AuditRequestContextFilter.java
+
+=== 2. Audit & VAT endpoints in docs/openapi.yaml ===
+754: /audit-logs:
+792: /reports/vat-input:
+812: period: { type: string }
+
+=== 3. AuditLog entity & repository ===
+package com.tmw.backend.audit.entity;
+
+import jakarta.persistence.*;
+import lombok.AccessLevel;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import org.hibernate.annotations.Immutable;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@Entity
+@Table(name = "audit_logs")
+@Immutable
+@Getter
+@Builder
+@NoArgsConstructor(access = AccessLevel.PROTECTED)
+@AllArgsConstructor(access = AccessLevel.PRIVATE)
+public class AuditLog {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Builder.Default
+    @Column(name = "occurred_at", nullable = false)
+    private Instant occurredAt = Instant.now();
+
+    @Column(name = "actor_id")
+    private UUID actorId;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Builder.Default
+    @Column(name = "actor_roles", columnDefinition = "jsonb", nullable = false)
+    private List<String> actorRoles = new ArrayList<>();
+
+    @Column(nullable = false)
+    private String action;
+
+    @Column(name = "entity_type", nullable = false)
+    private String entityType;
+
+    @Column(name = "entity_id", nullable = false)
+    private UUID entityId;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "before_data", columnDefinition = "jsonb")
+    private Map<String, Object> beforeData;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "after_data", columnDefinition = "jsonb")
+    private Map<String, Object> afterData;
+
+    @Column(name = "request_id")
+    private String requestId;
+
+    @Column(name = "ip_address")
+    private String ipAddress;
+}
+
+--- AuditLogRepository ---
+package com.tmw.backend.audit.repository;
+
+import com.tmw.backend.audit.entity.AuditLog;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.data.repository.Repository;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+public interface AuditLogRepository extends Repository<AuditLog, Long> {
+
+    AuditLog save(AuditLog auditLog);
+
+    Optional<AuditLog> findById(Long id);
+
+    List<AuditLog> findByEntityTypeAndEntityIdOrderByOccurredAtDesc(String entityType, UUID entityId);
+
+    Page<AuditLog> findByActorIdOrderByOccurredAtDesc(UUID actorId, Pageable pageable);
+
+    Page<AuditLog> findByOccurredAtBetweenOrderByOccurredAtDesc(Instant from, Instant to, Pageable pageable);
+
+    Page<AuditLog> findAll(Specification<AuditLog> spec, Pageable pageable);
+
+    long count();
+}
+
+=== 4. Docker, k6 & Ops files ===
+backend\src\test\resources\docker-java.properties
+backend\target\test-classes\docker-java.properties
+backend\README.md
+frontend\public\mockServiceWorker.js
+frontend\README.md
+perf\k6\matching-exploratory.js
+docker-compose.yml
+
+=== 5. Frontend lib & DashboardShell ===
+frontend\src\lib\api-client.ts
+frontend\src\lib\api\axiosClient.ts
+frontend\src\lib\api\goodsReceipts.ts
+frontend\src\lib\api\invoices.ts
+frontend\src\lib\api\matches.ts
+frontend\src\lib\api\policies.ts
+frontend\src\lib\api\purchaseOrders.ts
+frontend\src\lib\api\schema.d.ts
+frontend\src\lib\api\suppliers.ts
+frontend\src\lib\api\types.ts
+frontend\src\lib\auth\AuthContext.tsx
+frontend\src\lib\auth\RoleGuard.tsx

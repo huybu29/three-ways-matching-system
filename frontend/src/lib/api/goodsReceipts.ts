@@ -42,6 +42,11 @@ export async function listGoodsReceipts(params?: {
   return normalizeCursorResponse<GoodsReceiptDto>(data);
 }
 
+export async function getGoodsReceipt(id: string): Promise<GoodsReceiptDto> {
+  const { data } = await apiClient.get<GoodsReceiptDto>(`/api/goods-receipts/${id}`);
+  return unwrapEntity<GoodsReceiptDto>(data);
+}
+
 export async function createGoodsReceipt(
   payload: CreateGoodsReceiptPayload
 ): Promise<GoodsReceiptDto> {

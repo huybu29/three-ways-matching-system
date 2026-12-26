@@ -230,7 +230,9 @@ class AuditAopAndExceptionIntegrationTest {
         assertThat(auditLogRepository.findByEntityTypeAndEntityIdOrderByOccurredAtDesc("GOODS_RECEIPT", grn.id()))
                 .hasSize(1);
 
+        setExpectedVersion(po.version());
         purchaseOrderService.close(po.id());
+        clearExpectedVersion();
         AuditLog voidPoLog = auditLogRepository
                 .findByEntityTypeAndEntityIdOrderByOccurredAtDesc("PURCHASE_ORDER", po.id())
                 .get(0);

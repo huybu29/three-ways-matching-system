@@ -10,6 +10,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   apiClient,
   clearEtagCache,
@@ -33,8 +34,6 @@ const USER_STORAGE_KEY = 'tmw_auth_user';
 
 const ALLOWED_ROLES: readonly UserRole[] = [
   'ADMIN',
-  'BUYER',
-  'ACCOUNTANT',
   'APPROVER',
   'MATCHER',
   'POSTER',
@@ -112,6 +111,7 @@ function parseJwtUser(token: string): AuthUser | null {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const queryClient = useQueryClient();
   const token = useSyncExternalStore(subscribeAuth, getClientToken, getServerNull);
   const rawUser = useSyncExternalStore(subscribeAuth, getClientUserRaw, getServerNull);
   const isHydrated = useSyncExternalStore(emptySubscribe, getClientTrue, getServerFalse);
@@ -168,7 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       setStoredSession(accessToken, JSON.stringify(finalUser));
       notifyAuthChange();
-      router.push('/suppliers');
+      router.push('/tasks');
     },
     [router]
   );
@@ -176,16 +176,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     clearStoredSession();
     clearEtagCache();
+    // Người đăng nhập sau không được thấy dữ liệu còn lưu tạm của người trước
+    queryClient.clear();
     notifyAuthChange();
     router.push('/login');
-  }, [router]);
+  }, [router, queryClient]);
 
   const hasAnyRole = useCallback(
     (allowedRoles?: UserRole[]) => {
       if (!user) return false;
       if (!allowedRoles || allowedRoles.length === 0) return true;
       const userRoles = normalizeRoles(user.roles);
-      if (userRoles.includes('ADMIN')) return true;
       return allowedRoles.some((role) => userRoles.includes(role));
     },
     [user]

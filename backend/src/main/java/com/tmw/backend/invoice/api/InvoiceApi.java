@@ -11,6 +11,12 @@ public interface InvoiceApi {
 
     List<InvoiceLineInfo> findLinesByInvoiceId(UUID invoiceId);
 
+    /**
+     * Bút toán ghi nhận toàn bộ giá trị hóa đơn, nên mọi dòng phải được ghép hết số lượng
+     * trước khi duyệt hoặc hạch toán. Ném INVALID_STATE_TRANSITION nếu còn dòng chưa ghép đủ.
+     */
+    void assertFullyMatched(UUID invoiceId);
+
     default Optional<UUID> findPurchaseOrderId(UUID invoiceId) {
         return Optional.empty();
     }

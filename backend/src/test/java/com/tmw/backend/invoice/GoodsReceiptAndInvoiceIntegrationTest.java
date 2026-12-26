@@ -250,7 +250,8 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("DUPLICATE_INVOICE"));
 
-        assertThat(auditLogRepository.count()).isEqualTo(auditCountBeforeDuplicate + 1);
+        // 1 bản ghi REJECT_DUPLICATE trên hóa đơn gốc + 1 bản ghi tạo ngoại lệ DUPLICATE_INVOICE
+        assertThat(auditLogRepository.count()).isEqualTo(auditCountBeforeDuplicate + 2);
     }
 
     @Test
@@ -277,6 +278,7 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                         .param("limit", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(inv2Id.toString()))
                 .andExpect(jsonPath("$.meta.has_next").value(true))
                 .andReturn();
 
@@ -290,6 +292,7 @@ class GoodsReceiptAndInvoiceIntegrationTest {
                         .param("limit", "1"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(inv1Id.toString()))
                 .andExpect(jsonPath("$.meta.has_next").value(false));
 
         // 2. GET /api/invoices/{id} lấy ETag và thực hiện VOID qua If-Match

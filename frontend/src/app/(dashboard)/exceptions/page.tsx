@@ -1,262 +1,278 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { FormEvent, Suspense, useState } from 'react';
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
+import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { ApiErrorAlert } from '@/components/common/ApiErrorAlert';
-import { apiClient } from '@/lib/api/axiosClient';
-import {
-  CursorResponse,
-  isProblemDetailError,
-  ProblemDetailError,
-} from '@/lib/api/types';
-
-type ExceptionStatus = 'OPEN' | 'RESOLVED' | 'WAIVED' | 'DISMISSED';
-type ResolutionAction =
-  | 'OVERRIDE_TOLERANCE'
-  | 'REQUEST_CREDIT_NOTE'
-  | 'REQUEST_GRN'
-  | 'REMATCH'
-  | 'DISMISS';
-
-interface ExceptionItem {
-  id: string;
-  invoice_id?: string;
-  invoiceId?: string;
-  match_id?: string | null;
-  matchId?: string | null;
-  exception_type?: string;
-  exceptionType?: string;
-  status: ExceptionStatus;
-  message: string;
-  details?: Record<string, unknown> | null;
-  resolution_note?: string | null;
-  resolutionNote?: string | null;
-  version: number;
-}
-
-const ACTIONS: { value: ResolutionAction; label: string; requireComment: boolean }[] = [
-  { value: 'OVERRIDE_TOLERANCE', label: 'Override dung sai', requireComment: true },
-  { value: 'REQUEST_CREDIT_NOTE', label: 'Yêu cầu Credit Note', requireComment: false },
-  { value: 'REQUEST_GRN', label: 'Yêu cầu nhập GRN', requireComment: false },
-  { value: 'REMATCH', label: 'Chạy lại đối chiếu (Rematch)', requireComment: false },
-  { value: 'DISMISS', label: 'Bỏ qua (Dismiss)', requireComment: true },
-];
+import { Dialog, DialogActions } from '@/components/ui/Dialog';
+import { FilterSelect, TextAreaField } from '@/components/ui/Field';
+import { useNotice } from '@/components/ui/Notice';
+import { EmptyRow, FilterBar, LoadMore, PageHeader } from '@/components/ui/Page';
+import { Status } from '@/components/ui/Status';
+import { LedgerScroll } from '@/components/ui/LedgerScroll';
+import { listExceptions, MatchExceptionDto, resolveException } from '@/lib/api/exceptions';
+import { InvoiceDto, invoiceNumber } from '@/lib/api/invoices';
+import { useAuth } from '@/lib/auth/AuthContext';
+import { EXCEPTION, EXCEPTION_STATUS, exceptionLabel, exceptionMessage, RESOLUTION, ResolutionAction, resolutionNoteText } from '@/lib/labels';
+import { asProblem } from '@/lib/problem';
+import { useInvoicesById, useOpenExceptions, useSuppliers } from '@/lib/queries';
 
 export default function ExceptionsPage() {
-  const [items, setItems] = useState<ExceptionItem[]>([]);
-  const [statusFilter, setStatusFilter] = useState<string>('OPEN');
-  const [actionById, setActionById] = useState<Record<string, ResolutionAction>>({});
-  const [commentById, setCommentById] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [pageError, setPageError] = useState<ProblemDetailError | null>(null);
-  const [validationMessage, setValidationMessage] = useState<string | null>(null);
+  return (
+    <Suspense fallback={<p className="text-ink-soft">Đang tải…</p>}>
+      <Exceptions />
+    </Suspense>
+  );
+}
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setPageError(null);
-    setValidationMessage(null);
-    try {
-      const query = statusFilter ? `?status=${statusFilter}&limit=50` : '?limit=50';
-      const res = await apiClient.get<CursorResponse<ExceptionItem>>(`/api/exceptions${query}`);
-      setItems(res.data.items ?? []);
-    } catch (err) {
-      if (isProblemDetailError(err)) setPageError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter]);
+function grnArrived(ex: MatchExceptionDto): boolean {
+  return ex.status === 'OPEN' && ex.details?.rematch_recommended === true;
+}
 
-  useEffect(() => {
-    let cancelled = false;
-    const query = statusFilter ? `?status=${statusFilter}&limit=50` : '?limit=50';
-    apiClient
-      .get<CursorResponse<ExceptionItem>>(`/api/exceptions${query}`)
-      .then((res) => {
-        if (cancelled) return;
-        setItems(res.data.items ?? []);
-      })
-      .catch((err) => {
-        if (!cancelled && isProblemDetailError(err)) setPageError(err);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [statusFilter]);
+function Exceptions() {
+  const { hasAnyRole } = useAuth();
+  const canResolve = hasAnyRole(['MATCHER', 'APPROVER']);
+  const onlyInvoice = useSearchParams().get('invoice');
+  const { nameOf } = useSuppliers();
+  const { ofInvoice } = useOpenExceptions();
+  const [status, setStatus] = useState('OPEN');
+  const [type, setType] = useState('');
+  const [resolving, setResolving] = useState<MatchExceptionDto | null>(null);
 
-  async function handleResolve(ex: ExceptionItem) {
-    const action = actionById[ex.id] ?? 'REQUEST_GRN';
-    const comment = (commentById[ex.id] ?? '').trim();
-    const meta = ACTIONS.find((a) => a.value === action);
+  const query = useInfiniteQuery({
+    queryKey: ['exceptions', 'list', status, type],
+    queryFn: ({ pageParam }) =>
+      listExceptions({ status: status || undefined, type: type || undefined, limit: 50, cursor: pageParam }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+    enabled: !onlyInvoice,
+  });
 
-    setValidationMessage(null);
-    setPageError(null);
-
-    if (meta?.requireComment && !comment) {
-      setValidationMessage(`Bắt buộc nhập comment khi chọn hành động ${action}.`);
-      return;
-    }
-
-    setBusyId(ex.id);
-    try {
-      await apiClient.post(
-        `/api/exceptions/${ex.id}/resolve`,
-        {
-          action,
-          comment: comment || undefined,
-        },
-        {
-          headers: {
-            'If-Match': `"${ex.version}"`,
-            'Idempotency-Key': crypto.randomUUID(),
-          },
-        }
-      );
-      await loadData();
-    } catch (err) {
-      if (isProblemDetailError(err)) setPageError(err);
-    } finally {
-      setBusyId(null);
-    }
-  }
+  const rows = onlyInvoice ? ofInvoice(onlyInvoice) : (query.data?.pages ?? []).flatMap((page) => page.items);
+  const invoices = useInvoicesById(onlyInvoice ? [onlyInvoice] : rows.map((ex) => ex.invoiceId));
+  // Đã lọc theo một trạng thái thì cột trạng thái chỉ lặp lại bộ lọc
+  const showStatus = !onlyInvoice && status === '';
+  const focused = onlyInvoice ? invoices.get(onlyInvoice) : undefined;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Hàng đợi ngoại lệ</h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Xử lý các sai lệch dung sai, thiếu GRN hoặc yêu cầu chạy lại đối chiếu 3 chiều.
-          </p>
-        </div>
+    <>
+      <PageHeader title="Ngoại lệ" />
 
-        <select
-          className="min-w-[160px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 outline-none"
-          value={statusFilter}
-          onChange={(e) => {
-            setLoading(true);
-            setPageError(null);
-            setStatusFilter(e.target.value);
-          }}
-        >
-          <option value="OPEN">OPEN</option>
-          <option value="RESOLVED">RESOLVED</option>
-          <option value="WAIVED">WAIVED</option>
-          <option value="DISMISSED">DISMISSED</option>
-          <option value="">Tất cả</option>
-        </select>
-      </div>
-
-      {validationMessage && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
-          {validationMessage}
-        </div>
+      {onlyInvoice ? (
+        <p className="mb-5">
+          Đang xem ngoại lệ của hóa đơn <strong>{focused ? invoiceNumber(focused) : '…'}</strong>.{' '}
+          <Link href="/exceptions" className="font-semibold">
+            Xem tất cả
+          </Link>
+        </p>
+      ) : (
+        <FilterBar>
+          <FilterSelect label="Trạng thái" value={status} onChange={(e) => setStatus(e.target.value)}>
+            {Object.entries(EXCEPTION_STATUS).map(([value, { text }]) => (
+              <option key={value} value={value}>
+                {text}
+              </option>
+            ))}
+            <option value="">Tất cả</option>
+          </FilterSelect>
+          <FilterSelect label="Loại ngoại lệ" value={type} onChange={(e) => setType(e.target.value)}>
+            <option value="">Mọi loại</option>
+            {Object.entries(EXCEPTION).map(([value, { label }]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </FilterSelect>
+        </FilterBar>
       )}
 
-      <ApiErrorAlert error={pageError} onReloadResource={loadData} />
+      <ApiErrorAlert error={asProblem(query.error)} onReloadResource={() => query.refetch()} />
 
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
-        <table className="w-full border-collapse text-left text-sm">
+      <LedgerScroll label="Bảng ngoại lệ">
+        <table className="ledger">
+          <caption className="sr-only">Danh sách ngoại lệ</caption>
           <thead>
-            <tr className="border-b border-slate-800 bg-slate-900 text-xs uppercase text-slate-400">
-              <th className="px-4 py-3">Loại</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3">Nội dung</th>
-              <th className="px-4 py-3">Hành động &amp; Comment</th>
-              <th className="px-4 py-3">Xử lý</th>
+            <tr>
+              <th scope="col">Loại</th>
+              <th scope="col">Hóa đơn</th>
+              <th scope="col">Chi tiết</th>
+              {showStatus && <th scope="col">Trạng thái</th>}
+              {canResolve && (
+                <th scope="col">
+                  <span className="sr-only">Thao tác</span>
+                </th>
+              )}
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-800/80">
-            {loading ? (
-              <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
-                  Đang tải danh sách ngoại lệ...
-                </td>
-              </tr>
-            ) : items.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
-                  Không có ngoại lệ nào.
-                </td>
-              </tr>
-            ) : (
-              items.map((ex) => {
-                const type = ex.exception_type ?? ex.exceptionType ?? '-';
-                const rematchRecommended = ex.details?.rematch_recommended === true;
-                const selectedAction = actionById[ex.id] ?? 'REQUEST_GRN';
-                const isOpen = ex.status === 'OPEN';
-                const disabled = busyId === ex.id || !isOpen;
-
-                return (
-                  <tr key={ex.id} className="hover:bg-slate-800/40">
-                    <td className="px-4 py-3 font-mono text-xs font-semibold text-indigo-300">
-                      {type}
+          <tbody>
+            {rows.length === 0 && (
+              <EmptyRow columns={3 + (showStatus ? 1 : 0) + (canResolve ? 1 : 0)} loading={query.isLoading && !onlyInvoice} failed={query.isError}>
+                {onlyInvoice || (status === 'OPEN' && !type)
+                  ? 'Không còn ngoại lệ nào cần xử lý.'
+                  : 'Không có ngoại lệ nào khớp bộ lọc.'}
+              </EmptyRow>
+            )}
+            {rows.map((ex) => {
+              const invoice = invoices.get(ex.invoiceId);
+              return (
+                <tr key={ex.id}>
+                  <th scope="row" className="whitespace-nowrap">
+                    {exceptionLabel(ex.exceptionType)}
+                  </th>
+                  <td>
+                    <Link href={`/matching?view=ALL&invoice=${ex.invoiceId}`} className="whitespace-nowrap font-semibold">
+                      {invoice ? invoiceNumber(invoice) : 'Mở hóa đơn'}
+                    </Link>
+                    {invoice && <div className="w-72 truncate text-ink-soft" title={nameOf(invoice.supplier_id)}>
+                        {nameOf(invoice.supplier_id)}
+                      </div>}
+                  </td>
+                  <td className="w-full">
+                    {exceptionMessage(ex)}
+                    {grnArrived(ex) && (
+                      <p className="mt-1 font-semibold text-ok">Đã có phiếu nhập kho mới, nên đối chiếu lại.</p>
+                    )}
+                    {ex.resolutionNote && ex.status !== 'OPEN' && (
+                      <p className="mt-1 text-ink-soft">Ghi chú: {resolutionNoteText(ex.resolutionNote)}</p>
+                    )}
+                  </td>
+                  {showStatus && (
+                    <td>
+                      <Status label={EXCEPTION_STATUS[ex.status]} fallback={ex.status} />
                     </td>
-                    <td className="px-4 py-3 text-slate-200">{ex.status}</td>
-                    <td className="px-4 py-3 text-slate-300">
-                      <div>{ex.message}</div>
-                      {rematchRecommended && (
-                        <span className="mt-1 inline-block rounded bg-emerald-950/60 px-2 py-0.5 text-xs text-emerald-300 ring-1 ring-emerald-500/30">
-                          Gợi ý rematch (đã có GRN mới)
-                        </span>
-                      )}
-                    </td>
-                    <td className="space-y-1.5 px-4 py-3">
-                      {isOpen ? (
-                        <>
-                          <select
-                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-indigo-500"
-                            value={selectedAction}
-                            onChange={(e) =>
-                              setActionById((prev) => ({
-                                ...prev,
-                                [ex.id]: e.target.value as ResolutionAction,
-                              }))
-                            }
-                          >
-                            {ACTIONS.map((a) => (
-                              <option key={a.value} value={a.value}>
-                                {a.label}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            type="text"
-                            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white outline-none focus:border-indigo-500"
-                            placeholder="Comment xử lý..."
-                            value={commentById[ex.id] ?? ''}
-                            onChange={(e) =>
-                              setCommentById((prev) => ({ ...prev, [ex.id]: e.target.value }))
-                            }
-                          />
-                        </>
-                      ) : (
-                        <span className="text-xs text-slate-400">
-                          {ex.resolution_note ?? ex.resolutionNote ?? '—'}
-                        </span>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3">
-                      {isOpen && (
+                  )}
+                  {canResolve && (
+                    <td className="text-right">
+                      {ex.status === 'OPEN' && (
                         <button
                           type="button"
-                          disabled={disabled}
-                          onClick={() => handleResolve(ex)}
-                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
+                          className="btn btn-row"
+                          aria-label={`Xử lý ${exceptionLabel(ex.exceptionType)}, hóa đơn ${invoice ? invoiceNumber(invoice) : ''}`}
+                          onClick={() => setResolving(ex)}
                         >
-                          {busyId === ex.id ? 'Đang xử lý...' : 'Áp dụng'}
+                          Xử lý
                         </button>
                       )}
                     </td>
-                  </tr>
-                );
-              })
-            )}
+                  )}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
-      </div>
-    </div>
+      </LedgerScroll>
+
+      {!onlyInvoice && (
+        <LoadMore
+          hasMore={query.hasNextPage}
+          loading={query.isFetchingNextPage}
+          onLoad={() => query.fetchNextPage()}
+          label="Xem thêm ngoại lệ"
+        />
+      )}
+
+      {resolving && (
+        <ResolveDialog
+          exception={resolving}
+          invoice={invoices.get(resolving.invoiceId)}
+          onClose={() => setResolving(null)}
+        />
+      )}
+    </>
+  );
+}
+
+function ResolveDialog({
+  exception,
+  invoice,
+  onClose,
+}: {
+  exception: MatchExceptionDto;
+  invoice?: InvoiceDto;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const { notify } = useNotice();
+  const guide = EXCEPTION[exception.exceptionType];
+  const possible = (guide?.actions ?? (Object.keys(RESOLUTION) as ResolutionAction[])).filter(
+    (action) => action !== 'OVERRIDE_TOLERANCE' || exception.matchId
+  );
+  const suggested: ResolutionAction = grnArrived(exception) ? 'REMATCH' : possible[0];
+  const [action, setAction] = useState<ResolutionAction>(suggested);
+  const [comment, setComment] = useState('');
+
+  const resolve = useMutation({
+    mutationFn: () => resolveException(exception, action, comment),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries();
+      onClose();
+      notify(RESOLUTION[action].done);
+    },
+  });
+
+  return (
+    <Dialog
+      title={`${exceptionLabel(exception.exceptionType)}${invoice ? `, hóa đơn ${invoiceNumber(invoice)}` : ''}`}
+      onClose={onClose}
+    >
+      <ApiErrorAlert
+        error={asProblem(resolve.error)}
+        onReloadResource={async () => {
+          await queryClient.invalidateQueries();
+          onClose();
+        }}
+      />
+      <p>{exceptionMessage(exception)}</p>
+      {guide && <p className="mt-2 text-ink-soft">{guide.advice}</p>}
+
+      <form
+        className="mt-5"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          resolve.mutate();
+        }}
+      >
+        <fieldset>
+          <legend className="mb-1 font-bold">Cách xử lý</legend>
+          {possible.map((value) => (
+            <label
+              key={value}
+              className="flex cursor-pointer gap-3 border-t border-rule py-3 first-of-type:border-t-0 has-checked:bg-pen-wash"
+            >
+              <input
+                type="radio"
+                name="action"
+                value={value}
+                checked={action === value}
+                onChange={() => setAction(value)}
+                className="mt-1 ml-2 size-4.5 flex-none accent-pen"
+              />
+              <span>
+                <span className="block font-semibold">{RESOLUTION[value].label}</span>
+                <span className="block text-ink-soft">{RESOLUTION[value].effect}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+        <TextAreaField
+          key={RESOLUTION[action].needsReason ? 'reason' : 'note'}
+          className="mt-4"
+          label={RESOLUTION[action].needsReason ? 'Lý do' : 'Ghi chú'}
+          required={RESOLUTION[action].needsReason}
+          maxLength={500}
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+        />
+        <DialogActions>
+          <button type="button" className="btn" onClick={onClose}>
+            Thôi
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={resolve.isPending}>
+            {resolve.isPending ? 'Đang xử lý…' : RESOLUTION[action].label}
+          </button>
+        </DialogActions>
+      </form>
+    </Dialog>
   );
 }

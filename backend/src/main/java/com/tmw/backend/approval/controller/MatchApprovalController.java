@@ -28,7 +28,14 @@ public class MatchApprovalController {
     private final ApprovalService approvalService;
     private final CurrentUser currentUser;
 
-    public record ApproveMatchRequest(String reason) {}
+    public record ApproveMatchRequest(String reason, String comment) {
+        public String effectiveReason() {
+            if (reason != null && !reason.isBlank()) {
+                return reason;
+            }
+            return comment;
+        }
+    }
     public record RejectMatchRequest(@NotBlank(message = "Bắt buộc nhập lý do từ chối") String reason) {}
 
     @PostMapping("/{matchId}/approve")
@@ -42,7 +49,7 @@ public class MatchApprovalController {
                 new ApprovalDecisionCommand(
                         matchId,
                         currentUser.actorId(),
-                        request != null ? request.reason() : null
+                        request != null ? request.effectiveReason() : null
                 )
         );
         return ResponseEntity.ok()

@@ -170,6 +170,7 @@ public class CandidateFinder {
                     row.poLineId(),
                     row.lineNo(),
                     row.itemCode(),
+                    row.itemCategory(),
                     row.description(),
                     row.orderedQty().setScale(4, RoundingMode.HALF_UP),
                     row.unitPrice().setScale(4, RoundingMode.HALF_UP),

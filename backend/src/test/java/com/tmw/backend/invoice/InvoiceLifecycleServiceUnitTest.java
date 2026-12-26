@@ -42,7 +42,12 @@ class InvoiceLifecycleServiceUnitTest {
 
     @BeforeEach
     void setUp() {
-        lifecycleService = new InvoiceLifecycleServiceImpl(invoiceRepository, new InvoiceStateMachine());
+        lifecycleService = new InvoiceLifecycleServiceImpl(
+                invoiceRepository,
+                new InvoiceStateMachine(),
+                org.mockito.Mockito.mock(com.tmw.backend.audit.api.AuditLogPublisher.class),
+                org.mockito.Mockito.mock(com.tmw.backend.audit.api.AuditSnapshotProvider.class)
+        );
     }
 
     @Test

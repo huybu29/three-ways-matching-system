@@ -1,7 +1,13 @@
 import { apiClient, setResourceEtag } from './axiosClient';
 import { CursorResponse, normalizeCursorResponse, unwrapEntity } from './types';
 
-export type MatchStatus = 'PROPOSED' | 'APPROVED' | 'CANCELLED' | 'SUPERSEDED';
+export type MatchStatus =
+  | 'PROPOSED'
+  | 'APPROVED'
+  | 'POSTED'
+  | 'REJECTED'
+  | 'CANCELLED'
+  | 'SUPERSEDED';
 export type MatchSource = 'AUTO' | 'MANUAL';
 export type AllocationState = 'NONE' | 'RESERVED' | 'ALLOCATED' | 'RELEASED';
 
@@ -272,10 +278,23 @@ export async function cancelMatch(
   }
   const response = await apiClient.post<unknown>(
     `/api/matches/${matchId}/cancel`,
-    { reason: reason.trim() || 'Hủy đề xuất đối chiếu từ Matching Workspace' },
+    { reason: reason.trim() || 'Hủy đối chiếu' },
     { headers }
   );
   const match = normalizeMatchProposal(unwrapEntity(response.data));
   cacheMatchEtag(match, response.headers['etag']);
   return match;
+}
+
+/** Duyệt, từ chối hoặc ghi sổ đúng phiên bản người dùng đang xem. */
+export async function decideMatch(
+  match: Pick<MatchProposalDto, 'id' | 'version'>,
+  action: 'approve' | 'reject' | 'post',
+  note?: string
+): Promise<void> {
+  const text = note?.trim() || undefined;
+  const body = action === 'approve' ? { comment: text } : action === 'reject' ? { reason: text } : {};
+  await apiClient.post(`/api/matches/${match.id}/${action}`, body, {
+    headers: { 'If-Match': `"${match.version ?? 0}"` },
+  });
 }

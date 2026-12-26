@@ -1,248 +1,288 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { FormEvent, Suspense, useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiErrorAlert } from '@/components/common/ApiErrorAlert';
-import { apiClient } from '@/lib/api/axiosClient';
-import {
-  CursorResponse,
-  isProblemDetailError,
-  ProblemDetailError,
-} from '@/lib/api/types';
+import { ReasonDialog } from '@/components/documents/ReasonDialog';
+import { InvoiceSummary } from '@/components/matching/InvoiceSummary';
+import { QueueLayout } from '@/components/matching/QueueLayout';
+import { ThreeWayTable } from '@/components/matching/ThreeWayTable';
+import { FilterSelect, TextAreaField } from '@/components/ui/Field';
+import { useNotice } from '@/components/ui/Notice';
+import { PageHeader } from '@/components/ui/Page';
+import { getInvoice, InvoiceDto, invoiceNumber, InvoiceStatus, listInvoices } from '@/lib/api/invoices';
+import { decideMatch, listMatches, MatchProposalDto } from '@/lib/api/matches';
+import { fetchAllPages } from '@/lib/api/pagination';
 import { useAuth } from '@/lib/auth/AuthContext';
+import { formatMoney } from '@/lib/format';
+import { asProblem } from '@/lib/problem';
+import { useOpenExceptions, useSuppliers } from '@/lib/queries';
 
-interface MatchItem {
-  id: string;
-  invoiceId: string;
-  status: 'PROPOSED' | 'APPROVED' | 'POSTED' | 'REJECTED' | 'CANCELLED';
-  hasVarianceException: boolean;
-  proposedBy: string;
-  approvedBy?: string | null;
-  summaryReason?: string | null;
-  version: number;
-}
+type View = 'PROPOSED' | 'APPROVED';
+type Decision = 'approve' | 'reject' | 'post';
+
+const VIEW_LABEL: Record<View, string> = { PROPOSED: 'Chờ duyệt', APPROVED: 'Chờ ghi sổ' };
+const INVOICE_STATUSES: Record<View, InvoiceStatus[]> = {
+  PROPOSED: ['MATCHED', 'EXCEPTION'],
+  APPROVED: ['APPROVED'],
+};
 
 export default function ApprovalsPage() {
-  const { user, hasAnyRole } = useAuth();
-  const isApprover = hasAnyRole(['APPROVER']);
-  const isPoster = hasAnyRole(['POSTER', 'ACCOUNTANT']);
+  return (
+    <Suspense fallback={<p className="text-ink-soft">Đang tải…</p>}>
+      <Approvals />
+    </Suspense>
+  );
+}
 
-  const [matches, setMatches] = useState<MatchItem[]>([]);
-  const [reasonById, setReasonById] = useState<Record<string, string>>({});
-  const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const [pageError, setPageError] = useState<ProblemDetailError | null>(null);
-  const [validationMessage, setValidationMessage] = useState<string | null>(null);
+function Approvals() {
+  const router = useRouter();
+  const params = useSearchParams();
+  const { hasAnyRole } = useAuth();
+  const { nameOf } = useSuppliers();
+  const { ofInvoice } = useOpenExceptions();
+  const preferred: View = hasAnyRole(['POSTER']) && !hasAnyRole(['APPROVER']) ? 'APPROVED' : 'PROPOSED';
+  const asked = params.get('view');
+  const view: View = asked === 'PROPOSED' || asked === 'APPROVED' ? asked : preferred;
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setPageError(null);
-    setValidationMessage(null);
-    try {
-      const [propRes, appRes] = await Promise.all([
-        apiClient.get('/api/matches?status=PROPOSED&limit=50'),
-        apiClient.get('/api/matches?status=APPROVED&limit=50'),
+  const query = useQuery({
+    queryKey: ['matches', 'queue', view],
+    queryFn: async () => {
+      const [matches, ...invoiceLists] = await Promise.all([
+        fetchAllPages((page) => listMatches({ status: view, ...page })),
+        ...INVOICE_STATUSES[view].map((status) => fetchAllPages((page) => listInvoices({ status, ...page }))),
       ]);
-      setMatches([...extractList(propRes), ...extractList(appRes)]);
-    } catch (err) {
-      if (isProblemDetailError(err)) setPageError(err);
-    } finally {
-      setLoading(false);
+      const invoices = new Map(invoiceLists.flat().map((inv) => [inv.id, inv]));
+      return matches.map((match) => ({ match, invoice: invoices.get(match.invoice_id) }));
+    },
+  });
+
+  const entries = query.data ?? [];
+  const selectedId = params.get('match') ?? entries[0]?.match.id ?? null;
+  const selected = entries.find(({ match }) => match.id === selectedId)?.match;
+
+  const note = (match: MatchProposalDto, invoice?: InvoiceDto) => {
+    const open = ofInvoice(match.invoice_id).length;
+    if (open > 0) return <span className="font-semibold text-bad">Còn {open} ngoại lệ</span>;
+    if (match.has_variance_exception || invoice?.status === 'EXCEPTION') {
+      return <span className="text-warn">Ngoại lệ đã xử lý</span>;
     }
-  }, []);
-  const extractList = (res: any): MatchItem[] => {
-    const body = res?.data;
-    if (Array.isArray(body)) return body;
-    if (Array.isArray(body?.data)) return body.data;
-    if (Array.isArray(body?.items)) return body.items;
-    return [];
+    return <span className="text-ok">Không có ngoại lệ</span>;
   };
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      apiClient.get('/api/matches?status=PROPOSED&limit=50'),
-      apiClient.get('/api/matches?status=APPROVED&limit=50'),
-    ])
-      .then(([propRes, appRes]) => {
-        if (cancelled) return;
-        setMatches([...extractList(propRes), ...extractList(appRes)]);
-      })
-      .catch((err) => {
-        if (!cancelled && isProblemDetailError(err)) setPageError(err);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
 
-  async function act(m: MatchItem, action: 'approve' | 'reject' | 'post') {
-    const text = (reasonById[m.id] ?? '').trim();
-    setValidationMessage(null);
-    setPageError(null);
+  return (
+    <>
+      <PageHeader title="Duyệt và ghi sổ" />
+      <ApiErrorAlert error={asProblem(query.error)} onReloadResource={() => query.refetch()} />
+      <QueueLayout
+        listLabel="Danh sách đối chiếu"
+        loading={query.isLoading}
+        empty={view === 'PROPOSED' ? 'Không còn đối chiếu nào chờ duyệt.' : 'Không còn đối chiếu nào chờ ghi sổ.'}
+        selectedId={selectedId}
+        filters={
+          <FilterSelect
+            label="Hiện đối chiếu"
+            value={view}
+            onChange={(e) => router.replace(`/approvals?view=${e.target.value}`, { scroll: false })}
+          >
+            {(Object.keys(VIEW_LABEL) as View[]).map((value) => (
+              <option key={value} value={value}>
+                {VIEW_LABEL[value]}
+              </option>
+            ))}
+          </FilterSelect>
+        }
+        items={entries.map(({ match, invoice }) => ({
+          id: match.id,
+          href: `/approvals?view=${view}&match=${match.id}`,
+          title: invoice ? invoiceNumber(invoice) : 'Hóa đơn',
+          subtitle: invoice ? nameOf(invoice.supplier_id) : '',
+          amount: invoice ? formatMoney(invoice.total, invoice.currency) : '',
+          footer: note(match, invoice),
+        }))}
+      >
+        {selected ? (
+          <Decide
+            key={selected.id}
+            match={selected}
+            onDone={() => router.replace(`/approvals?view=${view}`, { scroll: false })}
+          />
+        ) : (
+          !query.isLoading &&
+          entries.length > 0 && <p className="text-ink-soft">Đối chiếu này không còn trong danh sách. Chọn mục khác.</p>
+        )}
+      </QueueLayout>
+    </>
+  );
+}
 
-    if (action === 'reject' && !text) {
-      setValidationMessage('Bắt buộc nhập lý do trước khi từ chối.');
-      return;
-    }
-    if (action === 'approve' && m.hasVarianceException && !text) {
-    setValidationMessage('Match có sai lệch dung sai, bắt buộc nhập comment khi duyệt.');
-    return;
-    }
+function Decide({ match, onDone }: { match: MatchProposalDto; onDone: () => void }) {
+  const { ofInvoice } = useOpenExceptions();
+  const exceptions = ofInvoice(match.invoice_id);
+  const invoiceQuery = useQuery({
+    queryKey: ['invoice', match.invoice_id],
+    queryFn: () => getInvoice(match.invoice_id),
+  });
+  const invoice = invoiceQuery.data;
 
-    setBusyId(m.id);
-    try {
-      const body =
-        action === 'approve'
-          ? { comment: text || undefined }
-          : action === 'reject'
-            ? { reason: text }
-            : {};
-
-      await apiClient.post(`/api/matches/${m.id}/${action}`, body, {
-        headers: {
-          'If-Match': `"${m.version}"`,
-          'Idempotency-Key': crypto.randomUUID(),
-        },
-      });
-      await loadData();
-    } catch (err) {
-      if (isProblemDetailError(err)) setPageError(err);
-    } finally {
-      setBusyId(null);
-    }
+  if (!invoice) {
+    return invoiceQuery.error ? (
+      <ApiErrorAlert error={asProblem(invoiceQuery.error)} onReloadResource={() => invoiceQuery.refetch()} />
+    ) : (
+      <p className="text-ink-soft">Đang tải…</p>
+    );
   }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-white">Phê duyệt &amp; Hạch toán</h1>
-        <p className="mt-1 text-sm text-slate-400">
-          Duyệt đề xuất đối chiếu 3 chiều và hạch toán ghi sổ tuân thủ phân tách nhiệm vụ (SoD).
+    <article>
+      <InvoiceSummary invoice={invoice} readyForApproval={match.status === 'PROPOSED' && exceptions.length === 0} />
+      <ThreeWayTable invoice={invoice} match={match} exceptions={exceptions} />
+      <DecisionPanel match={match} invoice={invoice} openExceptions={exceptions.length} onDone={onDone} />
+    </article>
+  );
+}
+
+function DecisionPanel({
+  match,
+  invoice,
+  openExceptions,
+  onDone,
+}: {
+  match: MatchProposalDto;
+  invoice: InvoiceDto;
+  openExceptions: number;
+  onDone: () => void;
+}) {
+  const { user, hasAnyRole } = useAuth();
+  const queryClient = useQueryClient();
+  const { notify } = useNotice();
+  const [note, setNote] = useState('');
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [confirmPost, setConfirmPost] = useState(false);
+  const number = invoiceNumber(invoice);
+
+  const decide = useMutation({
+    mutationFn: (action: Decision) => decideMatch(match, action, note),
+    onSuccess: async (_, action) => {
+      await queryClient.invalidateQueries();
+      notify(
+        action === 'approve'
+          ? `Đã duyệt hóa đơn ${number}, chuyển sang chờ ghi sổ`
+          : action === 'reject'
+            ? `Đã từ chối hóa đơn ${number}`
+            : `Đã ghi sổ hóa đơn ${number}`
+      );
+      onDone();
+    },
+  });
+  const reload = async () => {
+    decide.reset();
+    setConfirmPost(false);
+    await queryClient.invalidateQueries();
+  };
+
+  const mine = match.proposed_by === user?.id;
+  const approvedByMe = match.approved_by === user?.id;
+  const forApproval = match.status === 'PROPOSED';
+
+  const blocked = forApproval
+    ? !hasAnyRole(['APPROVER'])
+      ? 'Chờ người có vai trò Duyệt.'
+      : mine
+        ? 'Bạn là người tạo đối chiếu này nên không được tự duyệt. Cần một người duyệt khác.'
+        : null
+    : !hasAnyRole(['POSTER'])
+      ? 'Chờ người có vai trò Ghi sổ.'
+      : mine || approvedByMe
+        ? `Bạn là người ${mine ? 'tạo' : 'duyệt'} đối chiếu này nên không được ghi sổ. Cần một người ghi sổ khác.`
+        : null;
+
+  if (blocked) return <p className="note mt-6">{blocked}</p>;
+
+  if (!forApproval) {
+    return (
+      <div className="mt-6">
+        <button type="button" className="btn btn-primary" onClick={() => setConfirmPost(true)}>
+          Ghi sổ
+        </button>
+        {confirmPost && (
+          <ReasonDialog
+            title={`Ghi sổ hóa đơn ${number}?`}
+            confirmLabel="Ghi sổ"
+            pending={decide.isPending}
+            error={asProblem(decide.error)}
+            onConfirm={() => decide.mutate('post')}
+            onClose={() => {
+              decide.reset();
+              setConfirmPost(false);
+            }}
+            onReload={reload}
+          >
+            <p>
+              Ghi nhận công nợ <strong>{formatMoney(invoice.total, invoice.currency)}</strong>. Sau khi ghi sổ, hóa đơn
+              không sửa hay hủy được nữa.
+            </p>
+          </ReasonDialog>
+        )}
+      </div>
+    );
+  }
+
+  // Hóa đơn từng có ngoại lệ thì máy chủ luôn đòi căn cứ, kể cả khi ngoại lệ đã xử lý xong
+  const noteNeeded = match.has_variance_exception || invoice.status === 'EXCEPTION';
+  const act = (action: 'approve' | 'reject') => {
+    if (!note.trim() && action === 'reject') return setNoteError('Nhập lý do từ chối để người đối chiếu biết phải sửa gì.');
+    if (!note.trim() && noteNeeded) return setNoteError('Hóa đơn này từng có ngoại lệ, cần ghi căn cứ trước khi duyệt.');
+    setNoteError(null);
+    decide.mutate(action);
+  };
+
+  return (
+    <form
+      className="mt-6 max-w-[40rem]"
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        act('approve');
+      }}
+    >
+      {openExceptions > 0 && (
+        <p className="note note-warn mb-5">
+          Hóa đơn còn {openExceptions} ngoại lệ chưa xử lý nên chưa duyệt được.{' '}
+          <Link href={`/exceptions?invoice=${invoice.id}`} className="font-semibold">
+            Xử lý ngoại lệ
+          </Link>
         </p>
-      </div>
-
-      {validationMessage && (
-        <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 px-4 py-3 text-sm text-amber-200">
-          {validationMessage}
-        </div>
       )}
-
-      <ApiErrorAlert error={pageError} onReloadResource={loadData} />
-
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
-        <table className="w-full border-collapse text-left text-sm">
-          <thead>
-            <tr className="border-b border-slate-800 bg-slate-900 text-xs uppercase text-slate-400">
-              <th className="px-4 py-3">Match</th>
-              <th className="px-4 py-3">Trạng thái</th>
-              <th className="px-4 py-3">Ghi chú / Lý do</th>
-              <th className="px-4 py-3">Thao tác</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/80">
-            {loading ? (
-              <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-slate-400">
-                  Đang tải danh sách chờ duyệt / hạch toán...
-                </td>
-              </tr>
-            ) : matches.length === 0 ? (
-              <tr>
-                <td colSpan={4} className="px-4 py-8 text-center text-slate-400">
-                  Không có đề xuất đối chiếu nào đang chờ duyệt hoặc hạch toán.
-                </td>
-              </tr>
-            ) : (
-              matches.map((m) => {
-                const sodApproveBlocked = !!user && m.proposedBy === user.id;
-                const sodPostBlocked =
-                !!user && (m.proposedBy === user.id || m.approvedBy === user.id);
-                const disabled = busyId === m.id;
-
-                return (
-                  <tr key={m.id} className="hover:bg-slate-800/40">
-                    <td className="px-4 py-3 font-mono text-xs text-indigo-300">
-                      {m.id}
-                      {m.hasVarianceException && (
-                        <div className="mt-1 font-sans text-xs text-amber-400">
-                          Có sai lệch dung sai
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-slate-200">{m.status}</td>
-                    <td className="px-4 py-3">
-                      <input
-                        type="text"
-                        placeholder="Comment duyệt / lý do từ chối"
-                        value={reasonById[m.id] ?? ''}
-                        onChange={(e) =>
-                          setReasonById((prev) => ({ ...prev, [m.id]: e.target.value }))
-                        }
-                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white outline-none focus:border-indigo-500"
-                      />
-                    </td>
-                    <td className="space-x-2 whitespace-nowrap px-4 py-3">
-                      {m.status === 'PROPOSED' && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={disabled || !isApprover || sodApproveBlocked}
-                            title={
-                              sodApproveBlocked
-                                ? 'Vi phạm SoD: bạn là người tạo đề xuất'
-                                : !isApprover
-                                  ? 'Cần vai trò APPROVER'
-                                  : ''
-                            }
-                            onClick={() => act(m, 'approve')}
-                            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
-                          >
-                            Duyệt
-                          </button>
-                          <button
-                            type="button"
-                            disabled={disabled || !isApprover || sodApproveBlocked}
-                            title={
-                              sodApproveBlocked
-                                ? 'Vi phạm SoD: bạn là người tạo đề xuất'
-                                : !isApprover
-                                  ? 'Cần vai trò APPROVER'
-                                  : ''
-                            }
-                            onClick={() => act(m, 'reject')}
-                            className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-40"
-                          >
-                            Từ chối
-                          </button>
-                        </>
-                      )}
-                      {m.status === 'APPROVED' && (
-                        <button
-                          type="button"
-                          disabled={disabled || !isPoster || sodPostBlocked}
-                          title={
-                            sodPostBlocked
-                              ? 'Vi phạm SoD: người post không được trùng người tạo/duyệt'
-                              : !isPoster
-                                ? 'Cần vai trò POSTER/ACCOUNTANT'
-                                : ''
-                          }
-                          onClick={() => act(m, 'post')}
-                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-40"
-                        >
-                          Hạch toán
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
+      <ApiErrorAlert error={asProblem(decide.error)} onReloadResource={reload} />
+      <TextAreaField
+        label="Ghi chú duyệt hoặc lý do từ chối"
+        required={noteNeeded}
+        aria-required={noteNeeded}
+        hint={
+          noteError
+            ? undefined
+            : noteNeeded
+              ? 'Hóa đơn này từng có ngoại lệ, cần ghi căn cứ duyệt.'
+              : 'Bắt buộc khi từ chối.'
+        }
+        error={noteError}
+        maxLength={500}
+        value={note}
+        onChange={(e) => {
+          setNote(e.target.value);
+          setNoteError(null);
+        }}
+      />
+      <div className="mt-4 flex flex-wrap gap-3">
+        <button type="submit" className="btn btn-primary" formNoValidate disabled={decide.isPending || openExceptions > 0}>
+          Duyệt
+        </button>
+        <button type="button" className="btn btn-danger" disabled={decide.isPending} onClick={() => act('reject')}>
+          Từ chối
+        </button>
       </div>
-    </div>
+    </form>
   );
 }

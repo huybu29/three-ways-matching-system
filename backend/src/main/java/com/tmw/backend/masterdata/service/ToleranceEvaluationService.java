@@ -41,10 +41,31 @@ public class ToleranceEvaluationService implements ToleranceEvaluationApi {
             BigDecimal amountVariance,
             boolean grnPresent
     ) {
+        return evaluateWithPolicy(null, supplierId, itemCategory, documentAmount,
+                qtyVariancePct, priceVariancePct, amountVariance, grnPresent);
+    }
+
+    @Override
+    public ToleranceEvaluation evaluateWithPolicy(
+            UUID requestedPolicyId,
+            UUID supplierId,
+            String itemCategory,
+            BigDecimal documentAmount,
+            BigDecimal qtyVariancePct,
+            BigDecimal priceVariancePct,
+            BigDecimal amountVariance,
+            boolean grnPresent
+    ) {
         if (documentAmount == null || qtyVariancePct == null || priceVariancePct == null || amountVariance == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "Dữ liệu đánh giá dung sai không được để trống");
         }
-        PolicySnapshot policy = selectPolicy(provider.activePolicies(), supplierId, itemCategory, documentAmount);
+        List<PolicySnapshot> activePolicies = provider.activePolicies();
+        PolicySnapshot policy = selectPolicy(activePolicies, supplierId, itemCategory, documentAmount);
+        if (requestedPolicyId != null) {
+            policy = applyRequestedPolicy(
+                    activePolicies, requestedPolicyId, policy, supplierId, itemCategory, documentAmount
+            );
+        }
 
         boolean qtyOk = qtyVariancePct.abs().compareTo(policy.qtyTolerancePct()) <= 0;
         boolean priceOk = priceVariancePct.abs().compareTo(policy.priceTolerancePct()) <= 0;
@@ -54,8 +75,49 @@ public class ToleranceEvaluationService implements ToleranceEvaluationApi {
         return new ToleranceEvaluation(
                 policy.id(), policy.name(), rank(policy),
                 qtyOk, priceOk, amountOk, grnOk,
-                qtyOk && priceOk && amountOk && grnOk
+                qtyOk && priceOk && amountOk && grnOk,
+                policy.qtyTolerancePct(), policy.priceTolerancePct(), policy.amountToleranceAbs()
         );
+    }
+
+    private static PolicySnapshot applyRequestedPolicy(
+            List<PolicySnapshot> activePolicies,
+            UUID requestedPolicyId,
+            PolicySnapshot automatic,
+            UUID supplierId,
+            String itemCategory,
+            BigDecimal amount
+    ) {
+        PolicySnapshot requested = activePolicies.stream()
+                .filter(p -> p.id().equals(requestedPolicyId))
+                .findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_NOT_FOUND,
+                        "Không tìm thấy chính sách dung sai đang hoạt động: " + requestedPolicyId));
+
+        boolean supplierOk = requested.supplierId() == null || requested.supplierId().equals(supplierId);
+        boolean amountOk = (requested.minAmount() == null || requested.minAmount().compareTo(amount) <= 0)
+                && (requested.maxAmount() == null || requested.maxAmount().compareTo(amount) >= 0);
+        if (!supplierOk || !amountOk) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, String.format(
+                    "Chính sách '%s' không áp dụng cho nhà cung cấp hoặc giá trị của hóa đơn này", requested.name()));
+        }
+
+        boolean categoryOk = requested.itemCategory() == null
+                || (itemCategory != null && requested.itemCategory().equalsIgnoreCase(itemCategory.trim()));
+        if (!categoryOk) {
+            return automatic;
+        }
+
+        boolean looser = requested.qtyTolerancePct().compareTo(automatic.qtyTolerancePct()) > 0
+                || requested.priceTolerancePct().compareTo(automatic.priceTolerancePct()) > 0
+                || requested.amountToleranceAbs().compareTo(automatic.amountToleranceAbs()) > 0
+                || (automatic.requireGrn() && !requested.requireGrn());
+        if (looser) {
+            throw new BusinessException(ErrorCode.VALIDATION_ERROR, String.format(
+                    "Chính sách '%s' lỏng hơn chính sách đang áp dụng '%s'. Chỉ được chọn chính sách bằng hoặc chặt hơn",
+                    requested.name(), automatic.name()));
+        }
+        return requested;
     }
 
     /** Chọn chính sách phù hợp nhất. Không có chính sách nào phù hợp -> lỗi. */

@@ -397,10 +397,12 @@ class ManualMatchIntegrationTest extends PostgresContainerBase {
         assertThat(matchExceptionRepository.findAllByMatchIdAndStatus(matchId, ExceptionStatus.OPEN))
         .isEmpty();
 
-// Ngoại lệ cấp hóa đơn MISSING_PO (matchId = null) vẫn giữ OPEN, không bị hủy nhầm theo Match
-        assertThat(matchExceptionRepository.findAllByInvoiceIdAndStatus(inv.id(), ExceptionStatus.OPEN))
-        .extracting(ex -> ex.getExceptionType() + " (matchId=" + ex.getMatchId() + ")")
-        .containsExactly(ExceptionType.MISSING_PO + " (matchId=null)");
+        // MISSING_PO cấp hóa đơn (matchId = null) đã được đóng (WAIVED) ngay khi ghép đủ dòng vào PO,
+        // không phải bị hủy (DISMISSED) nhầm theo Match
+        assertThat(matchExceptionRepository.findAllByInvoiceIdAndStatus(inv.id(), ExceptionStatus.OPEN)).isEmpty();
+        assertThat(matchExceptionRepository.findAllByInvoiceIdAndStatus(inv.id(), ExceptionStatus.WAIVED))
+                .extracting(ex -> ex.getExceptionType() + " (matchId=" + ex.getMatchId() + ")")
+                .containsExactly(ExceptionType.MISSING_PO + " (matchId=null)");
     }
 
     // ==================== Helpers ====================

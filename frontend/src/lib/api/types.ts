@@ -1,7 +1,5 @@
 export type UserRole =
   | 'ADMIN'
-  | 'BUYER'
-  | 'ACCOUNTANT'
   | 'MATCHER'
   | 'APPROVER'
   | 'POSTER'
@@ -113,7 +111,9 @@ export function normalizeCursorResponse<T>(raw: unknown): CursorResponse<T> {
       ? meta.next_cursor
       : typeof obj.next_cursor === 'string'
         ? obj.next_cursor
-        : null;
+        : typeof obj.nextCursor === 'string'
+          ? obj.nextCursor
+          : null;
 
   const hasMore =
     typeof meta.has_next === 'boolean'

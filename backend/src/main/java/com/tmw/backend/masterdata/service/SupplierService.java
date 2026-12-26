@@ -61,7 +61,7 @@ public class SupplierService implements SupplierApi {
     @Audited(entityType = "SUPPLIER", action = "UPDATE", entityId = "#supplierId")
     public SupplierResponse update(UUID supplierId, SupplierRequest request) {
         Supplier supplier = repository.findById(supplierId).orElseThrow(() ->
-                new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy nhà cung cấp: " + supplierId));
+                new BusinessException(ErrorCode.NOT_FOUND, "Không tìm thấy nhà cung cấp: " + supplierId));
 
         Long currentVersion = supplier.getVersion() != null ? supplier.getVersion().longValue() : null;
         IfMatchContext.verifyVersion(currentVersion);
@@ -91,7 +91,7 @@ public class SupplierService implements SupplierApi {
     @Transactional(readOnly = true)
     public Supplier get(UUID id) {
         return repository.findById(id).orElseThrow(() ->
-                new BusinessException(ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy nhà cung cấp: " + id));
+                new BusinessException(ErrorCode.NOT_FOUND, "Không tìm thấy nhà cung cấp: " + id));
     }
 
     @Transactional(readOnly = true)

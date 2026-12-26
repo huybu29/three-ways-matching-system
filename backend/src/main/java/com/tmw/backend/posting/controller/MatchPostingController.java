@@ -35,7 +35,7 @@ public class MatchPostingController {
 
     @PostMapping("/{matchId}/post")
     @RequireIfMatch
-    @PreAuthorize("hasAnyRole('POSTER', 'ACCOUNTANT')")
+    @PreAuthorize("hasRole('POSTER')")
     public ResponseEntity<PostingResultResponse> post(
             @PathVariable UUID matchId,
             @RequestBody(required = false) PostMatchRequest request

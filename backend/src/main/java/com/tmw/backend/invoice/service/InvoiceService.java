@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -15,6 +16,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.core.Authentication;
@@ -35,6 +37,7 @@ import com.tmw.backend.invoice.api.InvoiceApi;
 import com.tmw.backend.invoice.api.InvoiceInfo;
 import com.tmw.backend.invoice.api.InvoiceLineInfo;
 import com.tmw.backend.invoice.api.InvoiceStatus;
+import com.tmw.backend.invoice.api.InvoiceVoidingEvent;
 import com.tmw.backend.invoice.dto.CreateInvoiceRequest;
 import com.tmw.backend.invoice.dto.InvoiceLineRequest;
 import com.tmw.backend.invoice.dto.InvoiceResponse;
@@ -55,7 +58,7 @@ import com.tmw.backend.purchaseorder.api.PurchaseOrderLineInfo;
 @Service
 public class InvoiceService implements InvoiceApi {
 
-    private static final Sort ORDER = Sort.by(Sort.Direction.ASC, "createdAt", "id");
+    private static final Sort ORDER = Sort.by(Sort.Direction.DESC, "createdAt", "id");
 
     private final InvoiceRepository invoiceRepository;
     private final SupplierApi supplierApi;
@@ -64,6 +67,7 @@ public class InvoiceService implements InvoiceApi {
     private final RejectedInvoiceAuditRecorder rejectedAuditRecorder;
     private final ExceptionFactoryService exceptionFactoryService;
     private final AuditSnapshotProvider snapshotMapper;
+    private final ApplicationEventPublisher eventPublisher;
     private final BigDecimal roundingTolerance;
 
     public InvoiceService(
@@ -74,6 +78,7 @@ public class InvoiceService implements InvoiceApi {
             RejectedInvoiceAuditRecorder rejectedAuditRecorder,
             ExceptionFactoryService exceptionFactoryService,
             AuditSnapshotProvider snapshotMapper,
+            ApplicationEventPublisher eventPublisher,
             @Value("${app.invoice.rounding-tolerance:1.0000}") BigDecimal roundingTolerance
     ) {
         this.invoiceRepository = invoiceRepository;
@@ -83,6 +88,7 @@ public class InvoiceService implements InvoiceApi {
         this.rejectedAuditRecorder = rejectedAuditRecorder;
         this.exceptionFactoryService = exceptionFactoryService;
         this.snapshotMapper = snapshotMapper;
+        this.eventPublisher = eventPublisher;
         this.roundingTolerance = roundingTolerance != null
                 ? roundingTolerance.setScale(4, RoundingMode.HALF_UP)
                 : new BigDecimal("1.0000");
@@ -124,6 +130,29 @@ public class InvoiceService implements InvoiceApi {
                         ))
                         .toList())
                 .orElseGet(List::of);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public void assertFullyMatched(UUID invoiceId) {
+        String unmatchedLines = findLinesByInvoiceId(invoiceId).stream()
+                .filter(line -> line.unmatchedQty().signum() > 0)
+                .sorted(Comparator.comparing(InvoiceLineInfo::lineNo))
+                .map(line -> String.format(
+                        "dòng %d còn %s",
+                        line.lineNo(), line.unmatchedQty().stripTrailingZeros().toPlainString()
+                ))
+                .collect(Collectors.joining(", "));
+        if (!unmatchedLines.isEmpty()) {
+            throw new BusinessException(
+                    ErrorCode.INVALID_STATE_TRANSITION,
+                    String.format(
+                            "Hóa đơn %s chưa được ghép đủ số lượng (%s). "
+                                    + "Hãy hủy đối chiếu và ghép lại đủ mọi dòng trước khi duyệt hoặc hạch toán",
+                            invoiceId, unmatchedLines
+                    )
+            );
+        }
     }
 
     @Transactional
@@ -262,10 +291,10 @@ public class InvoiceService implements InvoiceApi {
         if (cursor != null && !cursor.isBlank()) {
             CursorCodec.CompositeCursor c = CursorCodec.decodeCompositeCursor(cursor);
             spec = spec.and((root, query, cb) -> cb.or(
-                    cb.greaterThan(root.get("createdAt"), c.timestamp()),
+                    cb.lessThan(root.get("createdAt"), c.timestamp()),
                     cb.and(
                             cb.equal(root.get("createdAt"), c.timestamp()),
-                            cb.greaterThan(root.get("id"), c.id())
+                            cb.lessThan(root.get("id"), c.id())
                     )
             ));
         }
@@ -299,6 +328,8 @@ public class InvoiceService implements InvoiceApi {
     @Transactional
     @Audited(action = "VOID", entityType = "INVOICE", entityId = "#invoiceId")
     public InvoiceResponse voidInvoice(UUID invoiceId, VoidInvoiceRequest request) {
+        // Khóa trước khi so phiên bản: thao tác duyệt/hạch toán chen vào giữa phải nhận xung đột, không bị ghi đè
+        invoiceRepository.findByIdForUpdateNoWait(invoiceId);
         Invoice invoice = invoiceRepository.findWithLinesById(invoiceId)
                 .orElseThrow(() -> new BusinessException(
                         ErrorCode.NOT_FOUND,
@@ -318,10 +349,17 @@ public class InvoiceService implements InvoiceApi {
                 snapshotMapper.toSnapshotMap(InvoiceResponse.from(invoice))
         );
 
-        stateMachine.markVoid(invoice, request != null ? request.reason() : null);
-        Invoice saved = invoiceRepository.saveAndFlush(invoice);
-
         UUID actorId = resolveCurrentUserId();
+        String reason = request != null ? request.reason() : null;
+
+        // Module matching hủy đối chiếu đang hoạt động và hoàn hạn mức đồng bộ, trong cùng transaction
+        eventPublisher.publishEvent(new InvoiceVoidingEvent(invoiceId, actorId, reason));
+
+        // Listener có thể đã đưa hóa đơn về RECEIVED và xóa persistence context, nên phải đọc lại
+        Invoice current = invoiceRepository.findWithLinesById(invoiceId).orElseThrow();
+        stateMachine.markVoid(current, reason);
+        Invoice saved = invoiceRepository.saveAndFlush(current);
+
         if (actorId != null) {
             exceptionFactoryService.autoCloseOpenExceptions(
                     saved.getId(),

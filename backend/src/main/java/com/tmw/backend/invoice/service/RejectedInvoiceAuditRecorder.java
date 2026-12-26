@@ -1,5 +1,8 @@
 package com.tmw.backend.invoice.service;
 
+import com.tmw.backend.matchexception.api.CreateMatchExceptionCommand;
+import com.tmw.backend.matchexception.api.ExceptionFactoryService;
+import com.tmw.backend.matchexception.api.ExceptionType;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -19,6 +22,7 @@ import lombok.RequiredArgsConstructor;
 public class RejectedInvoiceAuditRecorder {
 
     private final AuditLogPublisher auditLogPublisher;
+    private final ExceptionFactoryService exceptionFactoryService;
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void recordDuplicateRejected(
@@ -42,5 +46,25 @@ public class RejectedInvoiceAuditRecorder {
                 null,
                 rejectedDetail
         );
+
+        // Hóa đơn trùng không được lưu, nên ngoại lệ gắn vào hóa đơn gốc để người dùng xác nhận bản nào đúng.
+        // Mỗi hóa đơn gốc chỉ có một ngoại lệ trùng đang mở, dù bị nhập trùng bao nhiêu lần.
+        boolean alreadyOpen = exceptionFactoryService.findOpenByInvoiceId(existingInvoiceId).stream()
+                .anyMatch(ex -> ex.exceptionType() == ExceptionType.DUPLICATE_INVOICE);
+        if (!alreadyOpen) {
+            Map<String, Object> details = new LinkedHashMap<>(rejectedDetail);
+            details.put("schema_version", "1.0");
+            details.put("category", "DUPLICATE");
+            exceptionFactoryService.createOrGetOpen(new CreateMatchExceptionCommand(
+                    existingInvoiceId,
+                    null,
+                    null,
+                    null,
+                    ExceptionType.DUPLICATE_INVOICE,
+                    "Có một hóa đơn khác vừa được nhập trùng mã số thuế, ký hiệu và số với hóa đơn này; "
+                            + "bản nhập sau đã bị từ chối",
+                    details
+            ));
+        }
     }
 }

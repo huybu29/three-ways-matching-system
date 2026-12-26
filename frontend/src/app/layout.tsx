@@ -1,13 +1,14 @@
-import type { Metadata } from 'next';
-import { Inter } from 'next/font/google';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import { AppProviders } from '@/components/providers/AppProviders';
 
-const inter = Inter({ subsets: ['latin', 'vietnamese'] });
-
 export const metadata: Metadata = {
-  title: 'Three-Way Matching System',
-  description: 'Hệ thống đối chiếu chứng từ 3 chiều PO - GRN - Hóa đơn',
+  title: { default: 'Đối chiếu ba chiều', template: '%s | Đối chiếu ba chiều' },
+  description: 'Đối chiếu đơn đặt hàng, phiếu nhập kho và hóa đơn nhà cung cấp trước khi ghi sổ.',
+};
+
+export const viewport: Viewport = {
+  themeColor: '#ffffff',
 };
 
 export default function RootLayout({
@@ -16,8 +17,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="vi" className="dark">
-      <body className={`${inter.className} min-h-screen bg-slate-950 text-slate-100 antialiased`}>
+    <html lang="vi">
+      <body>
         <AppProviders>{children}</AppProviders>
       </body>
     </html>

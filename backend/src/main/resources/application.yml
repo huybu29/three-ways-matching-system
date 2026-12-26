@@ -1,12 +1,12 @@
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:5432/three_way_matching
-    username: twm_admin
-    password: twm_secret_2026
+    url: ${SPRING_DATASOURCE_URL:${DB_URL:jdbc:postgresql://localhost:5432/three_way_matching}}
+    username: ${SPRING_DATASOURCE_USERNAME:${DB_USER:twm_admin}}
+    password: ${SPRING_DATASOURCE_PASSWORD:${DB_PASSWORD:twm_secret_2026}}
     driver-class-name: org.postgresql.Driver
     hikari:
       pool-name: TmwHikariPool
-      maximum-pool-size: ${DB_POOL_MAX_SIZE:20}
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:25}
       minimum-idle: ${DB_POOL_MIN_IDLE:10}
       connection-timeout: ${DB_CONN_TIMEOUT_MS:5000}
       idle-timeout: 300000
@@ -29,11 +29,6 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
-  data:
-    redis:
-      host: ${REDIS_HOST:localhost}
-      port: ${REDIS_PORT:6379}
-      password: ${REDIS_PASSWORD:twm_redis_2026}
 
 tmw:
   matching:
@@ -44,6 +39,11 @@ tmw:
         item-code: 0.2000
         price: 0.1500
         quantity: 0.1500
+  allocation:
+    lock-timeout-ms: ${ALLOCATION_LOCK_TIMEOUT_MS:3000}
+    reconciliation:
+      enabled: ${ALLOCATION_RECONCILIATION_ENABLED:true}
+      cron: "${ALLOCATION_RECONCILIATION_CRON:0 0/15 * * * *}"
 
 management:
   endpoints:
@@ -57,11 +57,6 @@ management:
       percentiles:
         http.server.requests: 0.5,0.95,0.99
         tmw.allocation.reserve.duration: 0.5,0.95,0.99
-  allocation:
-    lock-timeout-ms: ${ALLOCATION_LOCK_TIMEOUT_MS:3000}
-    reconciliation:
-      enabled: ${ALLOCATION_RECONCILIATION_ENABLED:true}
-      cron: "${ALLOCATION_RECONCILIATION_CRON:0 0/15 * * * *}"
 
 app:
   jwt:
@@ -71,5 +66,8 @@ app:
     expiration-ms: 86400000
 
 logging:
+  structured:
+    format:
+      console: ${LOG_STRUCTURED_FORMAT:logstash}
   pattern:
     level: "%5p [traceId=%X{traceId:-}]"

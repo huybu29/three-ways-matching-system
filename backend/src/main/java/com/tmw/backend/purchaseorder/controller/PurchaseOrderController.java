@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.tmw.backend.allocation.api.CapacitySnapshot;
+import com.tmw.backend.common.etag.RequireIfMatch;
 import com.tmw.backend.common.pagination.CursorResponse;
 import com.tmw.backend.purchaseorder.PoStatus;
 import com.tmw.backend.purchaseorder.dto.CreatePurchaseOrderRequest;
@@ -71,6 +72,7 @@ public class PurchaseOrderController {
     }
 
     @PostMapping("/{poId}/close")
+    @RequireIfMatch
     @PreAuthorize("hasAnyRole('ADMIN', 'APPROVER')")
     public ResponseEntity<PurchaseOrderResponse> close(@PathVariable UUID poId) {
         VersionedPoResponse closed = purchaseOrderService.closeWithVersion(poId);

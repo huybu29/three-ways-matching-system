@@ -25,6 +25,9 @@ import com.tmw.backend.allocation.api.CapacityAllocationService;
 import com.tmw.backend.goodsreceipt.entity.GoodsReceipt;
 import com.tmw.backend.goodsreceipt.entity.GoodsReceiptLine;
 import com.tmw.backend.goodsreceipt.repository.GoodsReceiptRepository;
+import com.tmw.backend.invoice.entity.Invoice;
+import com.tmw.backend.invoice.entity.InvoiceLine;
+import com.tmw.backend.invoice.repository.InvoiceRepository;
 import com.tmw.backend.masterdata.entity.Supplier;
 import com.tmw.backend.masterdata.repository.SupplierRepository;
 import com.tmw.backend.matching.api.MatchSource;
@@ -68,6 +71,9 @@ class CandidateFinderBenchmarkIntegrationTest {
 
     @Autowired
     private MatchProposalRepository matchProposalRepository;
+
+    @Autowired
+    private InvoiceRepository invoiceRepository;
 
     @Autowired
     private CandidateFinder candidateFinder;
@@ -153,15 +159,37 @@ class CandidateFinderBenchmarkIntegrationTest {
                             true
                     );
 
+                    Invoice existingInvoice = new Invoice(
+                            targetSupplier.getId(),
+                            savedPo.getId(),
+                            "1C26TBM",
+                            "BM-000001",
+                            orderDate.plusDays(3),
+                            com.tmw.backend.common.enums.CurrencyCode.VND,
+                            UUID.randomUUID()
+                    );
+                    InvoiceLine existingInvLine = new InvoiceLine(
+                            1,
+                            line1.getId(),
+                            "ITEM-TARGET-01",
+                            "Vật tư benchmark",
+                            new BigDecimal("20.0000"),
+                            new BigDecimal("50000.0000"),
+                            new BigDecimal("0.1000")
+                    );
+                    existingInvoice.addLine(existingInvLine);
+                    Invoice savedInvoice = invoiceRepository.saveAndFlush(existingInvoice);
+                    UUID savedInvLineId = savedInvoice.getLines().get(0).getId();
+
                     Match existingMatch = new Match(
-                            UUID.randomUUID(),
+                            savedInvoice.getId(),
                             MatchSource.AUTO,
                             null,
                             new BigDecimal("0.9500"),
                             UUID.randomUUID()
                     );
                     existingMatch.addLine(new MatchLine(
-                            UUID.randomUUID(),
+                            savedInvLineId,
                             savedPo.getId(),
                             line1.getId(),
                             savedGrnLineId,

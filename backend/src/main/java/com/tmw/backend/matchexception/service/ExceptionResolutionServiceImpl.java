@@ -1,7 +1,10 @@
 package com.tmw.backend.matchexception.service;
 
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -12,7 +15,9 @@ import com.tmw.backend.audit.api.Audited;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.common.etag.IfMatchContext;
+import com.tmw.backend.matchexception.api.ExceptionFactoryService;
 import com.tmw.backend.matchexception.api.ExceptionStatus;
+import com.tmw.backend.matchexception.api.ExceptionType;
 import com.tmw.backend.matchexception.api.MatchExceptionDto;
 import com.tmw.backend.matchexception.entity.MatchException;
 import com.tmw.backend.matchexception.repository.MatchExceptionRepository;
@@ -33,6 +38,11 @@ public class ExceptionResolutionServiceImpl {
         DISMISS
     }
 
+    private static final Set<ExceptionType> VARIANCE_TYPES = EnumSet.of(
+            ExceptionType.QTY_VARIANCE, ExceptionType.PRICE_VARIANCE, ExceptionType.AMOUNT_VARIANCE
+    );
+
+    private final ExceptionFactoryService exceptionFactoryService;
     private final MatchExceptionRepository repository;
     private final ToleranceOverrideRecorder toleranceOverrideRecorder;
     // Inject thêm MatchRematchApi sau khi bổ sung hàm rematch(UUID invoiceId, String reason) ở BE-5
@@ -59,7 +69,7 @@ public class ExceptionResolutionServiceImpl {
 
         MatchException ex = repository.findById(exceptionId)
                 .orElseThrow(() -> new BusinessException(
-                        ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy ngoại lệ: " + exceptionId
+                        ErrorCode.NOT_FOUND, "Không tìm thấy ngoại lệ: " + exceptionId
                 ));
 
         IfMatchContext.verifyVersion(ex.getVersion());
@@ -80,6 +90,12 @@ public class ExceptionResolutionServiceImpl {
                 }
                 toleranceOverrideRecorder.recordOverride(ex.getMatchId(), ex.getInvoiceLineId(), actorId, effectiveNote);
                 ex.waive(actorId, effectiveNote);
+                if (VARIANCE_TYPES.contains(ex.getExceptionType())) {
+                    // Dung sai được ghi nhận cho cả dòng, nên các ngoại lệ lệch SL/giá/thành tiền cùng dòng đóng theo
+                    exceptionFactoryService.waiveOpenExceptions(
+                            findSiblingVarianceIds(ex), actorId, effectiveNote
+                    );
+                }
             }
             case REQUEST_CREDIT_NOTE -> {
                 Map<String, Object> nextDetails = mergeActionDetails(ex.getDetails(), action.name(), false);
@@ -103,6 +119,16 @@ public class ExceptionResolutionServiceImpl {
 
         MatchException saved = repository.saveAndFlush(ex);
         return saved.toDto();
+    }
+
+    private List<UUID> findSiblingVarianceIds(MatchException ex) {
+        return repository.findAllByMatchIdAndStatus(ex.getMatchId(), ExceptionStatus.OPEN).stream()
+                .filter(other -> !other.getId().equals(ex.getId()))
+                .filter(other -> VARIANCE_TYPES.contains(other.getExceptionType()))
+                .filter(other -> ex.getInvoiceLineId() == null
+                        || ex.getInvoiceLineId().equals(other.getInvoiceLineId()))
+                .map(MatchException::getId)
+                .toList();
     }
 
     private static Map<String, Object> mergeActionDetails(

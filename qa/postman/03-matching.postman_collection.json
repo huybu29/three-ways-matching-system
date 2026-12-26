@@ -2,17 +2,22 @@
   "info": {
     "name": "03 - Matching (BE-5 & BE-6)",
     "_postman_id": "3c7f19d0-2026-4a7e-9c11-000000000003",
-    "description": "Collection kiểm thử nhóm Matching: Auto-Match, Manual Match (1-n / n-1), List/Get với ETag, Cancel với If-Match, và lỗi 409 ALLOCATION_CAPACITY_EXCEEDED.",
+    "description": "Collection kiểm thử nhóm Matching: Auto-Match, Manual Match (1-n), List/Get với ETag, Cancel với If-Match, và lỗi 409 ALLOCATION_CAPACITY_EXCEEDED.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "http://localhost:8080" },
-    { "key": "accessToken", "value": "" },
-    { "key": "invoiceId", "value": "" },
-    { "key": "invoiceLineId", "value": "" },
-    { "key": "poLineId", "value": "" },
-    { "key": "poLineId2", "value": "" },
-    { "key": "grnLineId", "value": "" },
+    { "key": "matcherToken", "value": "" },
+    { "key": "matchSupplierId", "value": "" },
+    { "key": "matchRunSuffix", "value": "" },
+    { "key": "matchItemCode", "value": "" },
+    { "key": "matchPo1Id", "value": "" },
+    { "key": "matchPoLineId1", "value": "" },
+    { "key": "matchPo2Id", "value": "" },
+    { "key": "matchPoLineId2", "value": "" },
+    { "key": "matchInvoiceId", "value": "" },
+    { "key": "matchInvoiceLineId", "value": "" },
+    { "key": "overflowInvoiceId", "value": "" },
+    { "key": "overflowInvoiceLineId", "value": "" },
     { "key": "matchId", "value": "" },
     { "key": "matchEtag", "value": "" },
     { "key": "autoMatchIdempotencyKey", "value": "" }
@@ -20,10 +25,211 @@
   "auth": {
     "type": "bearer",
     "bearer": [
-      { "key": "token", "value": "{{accessToken}}", "type": "string" }
+      { "key": "token", "value": "{{matcherToken}}", "type": "string" }
     ]
   },
   "item": [
+    {
+      "name": "0.1 Login Matcher (POST /api/auth/login)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const suffix = String(Date.now()).slice(-7);",
+              "pm.collectionVariables.set('matchRunSuffix', suffix);",
+              "pm.collectionVariables.set('matchItemCode', 'ITEM-M3-' + suffix);"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Login Matcher returns 200', function () { pm.response.to.have.status(200); });",
+              "const token = pm.response.json().access_token;",
+              "pm.expect(token).to.be.a('string').and.not.empty;",
+              "pm.collectionVariables.set('matcherToken', token);",
+              "pm.environment.set('matcher_token', token);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "auth": { "type": "noauth" },
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"username\": \"{{matcher_username}}\",\n  \"password\": \"{{matcher_password}}\"\n}"
+        },
+        "url": "{{baseUrl}}/api/auth/login"
+      }
+    },
+    {
+      "name": "0.2 Get Supplier (GET /api/suppliers)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Get Supplier returns 200', function () { pm.response.to.have.status(200); });",
+              "const body = pm.response.json();",
+              "const items = body.data || body.items || [];",
+              "pm.expect(items.length).to.be.greaterThan(0);",
+              "const chosen = pm.environment.get('supplierId') || items[0].id;",
+              "pm.collectionVariables.set('matchSupplierId', chosen);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/suppliers?limit=1"
+      }
+    },
+    {
+      "name": "0.3 Create PO-1 (20 units)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create PO-1 returns 201', function () { pm.response.to.have.status(201); });",
+              "const json = pm.response.json();",
+              "pm.collectionVariables.set('matchPo1Id', json.id);",
+              "pm.collectionVariables.set('matchPoLineId1', json.lines[0].id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"po_number\": \"PO-M3A-{{matchRunSuffix}}\",\n  \"supplier_id\": \"{{matchSupplierId}}\",\n  \"order_date\": \"2026-12-01\",\n  \"currency\": \"VND\",\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"item_code\": \"{{matchItemCode}}\",\n      \"description\": \"Vật tư matching PO-1\",\n      \"ordered_qty\": 20,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/purchase-orders"
+      }
+    },
+    {
+      "name": "0.4 Create PO-2 (20 units)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create PO-2 returns 201', function () { pm.response.to.have.status(201); });",
+              "const json = pm.response.json();",
+              "pm.collectionVariables.set('matchPo2Id', json.id);",
+              "pm.collectionVariables.set('matchPoLineId2', json.lines[0].id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"po_number\": \"PO-M3B-{{matchRunSuffix}}\",\n  \"supplier_id\": \"{{matchSupplierId}}\",\n  \"order_date\": \"2026-12-02\",\n  \"currency\": \"VND\",\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"item_code\": \"{{matchItemCode}}\",\n      \"description\": \"Vật tư matching PO-2\",\n      \"ordered_qty\": 20,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/purchase-orders"
+      }
+    },
+    {
+      "name": "0.5 Create GRN-1 (20 units)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create GRN-1 returns 201', function () { pm.response.to.have.status(201); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"grn_number\": \"GRN-M3A-{{matchRunSuffix}}\",\n  \"purchase_order_id\": \"{{matchPo1Id}}\",\n  \"received_date\": \"2026-12-03\",\n  \"lines\": [\n    {\n      \"po_line_id\": \"{{matchPoLineId1}}\",\n      \"received_qty\": 20\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/goods-receipts"
+      }
+    },
+    {
+      "name": "0.6 Create GRN-2 (20 units)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create GRN-2 returns 201', function () { pm.response.to.have.status(201); });"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"grn_number\": \"GRN-M3B-{{matchRunSuffix}}\",\n  \"purchase_order_id\": \"{{matchPo2Id}}\",\n  \"received_date\": \"2026-12-03\",\n  \"lines\": [\n    {\n      \"po_line_id\": \"{{matchPoLineId2}}\",\n      \"received_qty\": 20\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/goods-receipts"
+      }
+    },
+    {
+      "name": "0.7 Create Invoice for Matching (10 units)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create Invoice returns 201', function () { pm.response.to.have.status(201); });",
+              "const json = pm.response.json();",
+              "pm.collectionVariables.set('matchInvoiceId', json.id);",
+              "pm.collectionVariables.set('matchInvoiceLineId', json.lines[0].id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"supplier_id\": \"{{matchSupplierId}}\",\n  \"purchase_order_id\": \"{{matchPo1Id}}\",\n  \"invoice_series\": \"1C26TM3\",\n  \"invoice_number\": \"{{matchRunSuffix}}\",\n  \"issue_date\": \"2026-12-04\",\n  \"currency\": \"VND\",\n  \"subtotal\": 1000000,\n  \"vat_amount\": 100000,\n  \"total\": 1100000,\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"po_line_id\": \"{{matchPoLineId1}}\",\n      \"item_code\": \"{{matchItemCode}}\",\n      \"qty\": 10,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices"
+      }
+    },
     {
       "name": "1. Run Auto-Match (POST /api/invoices/{invoiceId}/match-runs)",
       "event": [
@@ -46,7 +252,8 @@
               "if (etag) pm.collectionVariables.set('matchEtag', etag);",
               "const body = pm.response.json();",
               "const id = (body.match && body.match.id) || body.match_id || body.id;",
-              "if (id) pm.collectionVariables.set('matchId', id);"
+              "pm.expect(id).to.be.a('string').and.not.empty;",
+              "pm.collectionVariables.set('matchId', id);"
             ]
           }
         }
@@ -57,11 +264,7 @@
           { "key": "Idempotency-Key", "value": "{{autoMatchIdempotencyKey}}", "type": "text" },
           { "key": "Content-Type", "value": "application/json", "type": "text" }
         ],
-        "url": {
-          "raw": "{{baseUrl}}/api/invoices/{{invoiceId}}/match-runs",
-          "host": ["{{baseUrl}}"],
-          "path": ["api", "invoices", "{{invoiceId}}", "match-runs"]
-        }
+        "url": "{{baseUrl}}/api/invoices/{{matchInvoiceId}}/match-runs"
       }
     },
     {
@@ -75,7 +278,7 @@
               "pm.test('Status 200 OK', function () { pm.response.to.have.status(200); });",
               "const body = pm.response.json();",
               "pm.test('Có mảng data và meta', function () {",
-              "  pm.expect(body).to.have.property('data').that.is.an('array');",
+              "  pm.expect(body).to.have.property('data').that.is.an('array').and.not.empty;",
               "  pm.expect(body).to.have.property('meta');",
               "});"
             ]
@@ -84,15 +287,7 @@
       ],
       "request": {
         "method": "GET",
-        "url": {
-          "raw": "{{baseUrl}}/api/matches?invoice_id={{invoiceId}}&limit=20",
-          "host": ["{{baseUrl}}"],
-          "path": ["api", "matches"],
-          "query": [
-            { "key": "invoice_id", "value": "{{invoiceId}}" },
-            { "key": "limit", "value": "20" }
-          ]
-        }
+        "url": "{{baseUrl}}/api/matches?invoice_id={{matchInvoiceId}}&limit=20"
       }
     },
     {
@@ -113,11 +308,7 @@
       ],
       "request": {
         "method": "GET",
-        "url": {
-          "raw": "{{baseUrl}}/api/matches/{{matchId}}",
-          "host": ["{{baseUrl}}"],
-          "path": ["api", "matches", "{{matchId}}"]
-        }
+        "url": "{{baseUrl}}/api/matches/{{matchId}}"
       }
     },
     {
@@ -146,11 +337,7 @@
           "mode": "raw",
           "raw": "{\n  \"reason\": \"Kiểm tra thiếu If-Match\"\n}"
         },
-        "url": {
-          "raw": "{{baseUrl}}/api/matches/{{matchId}}/cancel",
-          "host": ["{{baseUrl}}"],
-          "path": ["api", "matches", "{{matchId}}", "cancel"]
-        }
+        "url": "{{baseUrl}}/api/matches/{{matchId}}/cancel"
       }
     },
     {
@@ -162,6 +349,9 @@
             "type": "text/javascript",
             "exec": [
               "pm.test('Status 200 OK', function () { pm.response.to.have.status(200); });",
+              "const body = pm.response.json();",
+              "pm.expect(body.status).to.eql('CANCELLED');",
+              "pm.expect(body.allocationState).to.eql('RELEASED');",
               "const etag = pm.response.headers.get('ETag');",
               "if (etag) pm.collectionVariables.set('matchEtag', etag);"
             ]
@@ -179,11 +369,7 @@
           "mode": "raw",
           "raw": "{\n  \"reason\": \"Hủy đề xuất để tạo ghép thủ công\"\n}"
         },
-        "url": {
-          "raw": "{{baseUrl}}/api/matches/{{matchId}}/cancel",
-          "host": ["{{baseUrl}}"],
-          "path": ["api", "matches", "{{matchId}}", "cancel"]
-        }
+        "url": "{{baseUrl}}/api/matches/{{matchId}}/cancel"
       }
     },
     {
@@ -196,6 +382,9 @@
             "exec": [
               "pm.test('Status 201 Created', function () { pm.response.to.have.status(201); });",
               "const body = pm.response.json();",
+              "pm.expect(body.source).to.eql('MANUAL');",
+              "pm.expect(body.status).to.eql('PROPOSED');",
+              "pm.expect(body.allocationState).to.eql('RESERVED');",
               "if (body.id) pm.collectionVariables.set('matchId', body.id);",
               "const etag = pm.response.headers.get('ETag');",
               "if (etag) pm.collectionVariables.set('matchEtag', etag);"
@@ -211,17 +400,42 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"invoice_id\": \"{{invoiceId}}\",\n  \"require_grn\": false,\n  \"allocations\": [\n    {\n      \"invoice_line_id\": \"{{invoiceLineId}}\",\n      \"po_line_id\": \"{{poLineId}}\",\n      \"qty\": \"5.0000\"\n    },\n    {\n      \"invoice_line_id\": \"{{invoiceLineId}}\",\n      \"po_line_id\": \"{{poLineId2}}\",\n      \"qty\": \"5.0000\"\n    }\n  ]\n}"
+          "raw": "{\n  \"invoice_id\": \"{{matchInvoiceId}}\",\n  \"require_grn\": false,\n  \"allocations\": [\n    {\n      \"invoice_line_id\": \"{{matchInvoiceLineId}}\",\n      \"po_line_id\": \"{{matchPoLineId1}}\",\n      \"qty\": \"5.0000\"\n    },\n    {\n      \"invoice_line_id\": \"{{matchInvoiceLineId}}\",\n      \"po_line_id\": \"{{matchPoLineId2}}\",\n      \"qty\": \"5.0000\"\n    }\n  ]\n}"
         },
-        "url": {
-          "raw": "{{baseUrl}}/api/matches",
-          "host": ["{{baseUrl}}"],
-          "path": ["api", "matches"]
-        }
+        "url": "{{baseUrl}}/api/matches"
       }
     },
     {
-      "name": "7. Create Manual Match - Exceed Capacity (Expect 409)",
+      "name": "7. Create Overflow Invoice (20 units)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Create Overflow Invoice returns 201', function () { pm.response.to.have.status(201); });",
+              "const json = pm.response.json();",
+              "pm.collectionVariables.set('overflowInvoiceId', json.id);",
+              "pm.collectionVariables.set('overflowInvoiceLineId', json.lines[0].id);"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" },
+          { "key": "Content-Type", "value": "application/json", "type": "text" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"supplier_id\": \"{{matchSupplierId}}\",\n  \"invoice_series\": \"1C26TM3\",\n  \"invoice_number\": \"OV{{matchRunSuffix}}\",\n  \"issue_date\": \"2026-12-04\",\n  \"currency\": \"VND\",\n  \"subtotal\": 2000000,\n  \"vat_amount\": 200000,\n  \"total\": 2200000,\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"item_code\": \"{{matchItemCode}}\",\n      \"qty\": 20,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.10\n    }\n  ]\n}"
+        },
+        "url": "{{baseUrl}}/api/invoices"
+      }
+    },
+    {
+      "name": "8. Create Manual Match - Exceed Capacity (Expect 409)",
       "event": [
         {
           "listen": "test",
@@ -246,13 +460,9 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"invoice_id\": \"{{invoiceId}}\",\n  \"require_grn\": false,\n  \"allocations\": [\n    {\n      \"invoice_line_id\": \"{{invoiceLineId}}\",\n      \"po_line_id\": \"{{poLineId}}\",\n      \"qty\": \"999999.0000\"\n    }\n  ]\n}"
+          "raw": "{\n  \"invoice_id\": \"{{overflowInvoiceId}}\",\n  \"require_grn\": false,\n  \"allocations\": [\n    {\n      \"invoice_line_id\": \"{{overflowInvoiceLineId}}\",\n      \"po_line_id\": \"{{matchPoLineId1}}\",\n      \"qty\": \"20.0000\"\n    }\n  ]\n}"
         },
-        "url": {
-          "raw": "{{baseUrl}}/api/matches",
-          "host": ["{{baseUrl}}"],
-          "path": ["api", "matches"]
-        }
+        "url": "{{baseUrl}}/api/matches"
       }
     }
   ]

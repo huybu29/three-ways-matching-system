@@ -1,5 +1,9 @@
 package com.tmw.backend.matching.service;
 
+import com.tmw.backend.matchexception.api.MatchExceptionDto;
+import com.tmw.backend.matchexception.api.ExceptionType;
+import com.tmw.backend.matchexception.api.ExceptionFactoryService;
+import java.util.EnumSet;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
@@ -98,6 +102,18 @@ public class ManualMatchService {
     private final TolerancePolicyApi tolerancePolicyApi;
     private final ToleranceExceptionEvaluator toleranceExceptionEvaluator;
     private final TaxCheckApi taxCheckApi;
+    private final ExceptionFactoryService exceptionFactoryService;
+
+    private static final Set<ExceptionType> CLOSABLE_TYPES = EnumSet.of(
+            ExceptionType.MISSING_PO,
+            ExceptionType.NO_CANDIDATE_PO,
+            ExceptionType.MISSING_GRN,
+            ExceptionType.CAPACITY_EXCEEDED,
+            ExceptionType.CURRENCY_MISMATCH,
+            ExceptionType.QTY_VARIANCE,
+            ExceptionType.PRICE_VARIANCE,
+            ExceptionType.AMOUNT_VARIANCE
+    );
 
     private record EvaluatedMatchLine(
             UUID invoiceLineId,
@@ -258,7 +274,8 @@ public class ManualMatchService {
 
             boolean grnPresent = grnLine != null;
             BigDecimal grnQty = grnPresent ? grnLine.receivedQty() : ZERO;
-            BigDecimal referenceQty = grnPresent ? grnLine.receivedQty() : poLine.orderedQty();
+            // Ghép ít hơn số đã nhận/đã đặt là giao hoặc xuất hóa đơn từng phần, không phải lệch số lượng
+            BigDecimal referenceQty = (grnPresent ? grnLine.receivedQty() : poLine.orderedQty()).min(normQty);
 
             VarianceResult variance = varianceCalculator.calculate(
                     normQty,
@@ -272,7 +289,7 @@ public class ManualMatchService {
             BigDecimal documentAmount = invoice.total() != null ? invoice.total() : matchLine.getMatchedAmount();
             ToleranceEvaluation evaluation = toleranceEvaluationApi.evaluate(
                     invoice.supplierId(),
-                    null,
+                    poLine.itemCategory(),
                     documentAmount,
                     variance.qtyVariancePct(),
                     variance.priceVariancePct(),
@@ -341,8 +358,15 @@ public class ManualMatchService {
 
         Match saved = matchProposalRepository.saveAndFlush(match);
 
-        recordToleranceExceptions(invoice.id(), saved.getId(), evaluatedLines);
-        recordTaxExceptions(invoice, saved.getId(), request.supplierTaxCode(), lineVats);
+        List<MatchExceptionDto> openBefore = exceptionFactoryService.findOpenByInvoiceId(invoice.id());
+        Set<UUID> currentExceptionIds = new HashSet<>();
+        recordToleranceExceptions(invoice.id(), saved.getId(), evaluatedLines)
+                .forEach(ex -> currentExceptionIds.add(ex.id()));
+        recordTaxExceptions(invoice, saved.getId(), request.supplierTaxCode(), lineVats)
+                .forEach(ex -> currentExceptionIds.add(ex.id()));
+        closeObsoleteExceptions(
+                openBefore, currentExceptionIds, invoiceLinesById, requestedQtyPerInvoiceLine, actorId
+        );
 
         matchLifecycleApi.markProposed(saved.getId());
 
@@ -481,11 +505,45 @@ public class ManualMatchService {
         return MatchProposalResponse.from(cancelled);
     }
 
-    private void recordToleranceExceptions(
+    /**
+     * Ngoại lệ còn mở từ lần đối chiếu trước (thiếu PO, thiếu GRN, vượt hạn mức...) được đóng khi
+     * dòng hóa đơn liên quan đã ghép đủ; ngoại lệ cấp hóa đơn chỉ đóng khi mọi dòng đã ghép đủ.
+     */
+    private void closeObsoleteExceptions(
+            List<MatchExceptionDto> openBefore,
+            Set<UUID> currentExceptionIds,
+            Map<UUID, InvoiceLineInfo> invoiceLinesById,
+            Map<UUID, BigDecimal> requestedQtyPerInvoiceLine,
+            UUID actorId
+    ) {
+        Set<UUID> fullyMatchedLineIds = invoiceLinesById.values().stream()
+                .filter(line -> requestedQtyPerInvoiceLine.getOrDefault(line.id(), ZERO)
+                        .compareTo(line.unmatchedQty()) >= 0)
+                .map(InvoiceLineInfo::id)
+                .collect(Collectors.toSet());
+        boolean invoiceFullyMatched = fullyMatchedLineIds.size() == invoiceLinesById.size();
+
+        List<UUID> obsoleteIds = openBefore.stream()
+                .filter(ex -> !currentExceptionIds.contains(ex.id()))
+                .filter(ex -> CLOSABLE_TYPES.contains(ex.exceptionType()))
+                .filter(ex -> ex.invoiceLineId() == null
+                        ? invoiceFullyMatched
+                        : fullyMatchedLineIds.contains(ex.invoiceLineId()))
+                .map(MatchExceptionDto::id)
+                .toList();
+        if (!obsoleteIds.isEmpty()) {
+            exceptionFactoryService.waiveOpenExceptions(
+                    obsoleteIds, actorId, "Tự động đóng sau khi ghép thủ công đủ số lượng"
+            );
+        }
+    }
+
+    private List<MatchExceptionDto> recordToleranceExceptions(
             UUID invoiceId,
             UUID matchId,
             List<EvaluatedMatchLine> evaluatedLines
     ) {
+        List<MatchExceptionDto> recorded = new ArrayList<>();
         Map<UUID, TolerancePolicyInfo> policyCache = new HashMap<>();
         for (EvaluatedMatchLine ev : evaluatedLines) {
             if (ev.evaluation().withinTolerance()) {
@@ -497,7 +555,7 @@ public class ManualMatchService {
                             ev.evaluation().policyId(),
                             id -> tolerancePolicyApi.findInfoById(id).orElse(null)
                     );
-            toleranceExceptionEvaluator.recordFromEvaluation(
+            recorded.addAll(toleranceExceptionEvaluator.recordFromEvaluation(
                     new LinePolicyCheckInput(
                             invoiceId,
                             ev.invoiceLineId(),
@@ -516,11 +574,12 @@ public class ManualMatchService {
                     ev.evaluation(),
                     policyInfo,
                     true
-            );
+            ));
         }
+        return recorded;
     }
 
-    private void recordTaxExceptions(
+    private List<MatchExceptionDto> recordTaxExceptions(
             InvoiceInfo invoice,
             UUID matchId,
             String requestTaxCode,
@@ -528,10 +587,11 @@ public class ManualMatchService {
     ) {
         String effectiveTaxCode = requestTaxCode != null ? requestTaxCode : invoice.supplierTaxCode();
         if (effectiveTaxCode != null) {
-            taxCheckApi.checkAndRecord(invoice.id(), matchId, invoice.supplierId(), effectiveTaxCode, lineVats);
-        } else {
-            taxCheckApi.checkVatRatesAndRecord(invoice.id(), matchId, lineVats);
+            return taxCheckApi.checkAndRecord(
+                    invoice.id(), matchId, invoice.supplierId(), effectiveTaxCode, lineVats
+            );
         }
+        return taxCheckApi.checkVatRatesAndRecord(invoice.id(), matchId, lineVats);
     }
 
     private void validateInvoiceEligibility(InvoiceInfo invoice) {

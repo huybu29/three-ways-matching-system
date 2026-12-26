@@ -1,7 +1,7 @@
 import { apiClient, setResourceEtag } from './axiosClient';
 import { CursorResponse, normalizeCursorResponse, unwrapEntity } from './types';
 
-export type PoStatus = 'OPEN' | 'CLOSED';
+export type PoStatus = 'OPEN' | 'PARTIALLY_INVOICED' | 'FULLY_INVOICED' | 'CLOSED';
 
 export interface CapacitySnapshotDto {
   ordered_qty: string;
@@ -15,6 +15,7 @@ export interface PurchaseOrderLineDto {
   id: string;
   line_no: number;
   item_code: string;
+  item_category?: string | null;
   description: string | null;
   ordered_qty: string;
   unit_price: string;
@@ -44,6 +45,7 @@ export interface CreatePurchaseOrderPayload {
   lines: Array<{
     line_no: number;
     item_code: string;
+    item_category?: string;
     description?: string;
     ordered_qty: number;
     unit_price: number;
@@ -142,7 +144,8 @@ export async function createPurchaseOrder(
   return unwrapEntity<PurchaseOrderDto>(data);
 }
 
-export async function closePurchaseOrder(id: string): Promise<PurchaseOrderDto> {
+export async function closePurchaseOrder(id: string, version: number): Promise<PurchaseOrderDto> {
+  setResourceEtag(`/api/purchase-orders/${id}`, `"${version}"`);
   const { data } = await apiClient.post<PurchaseOrderDto>(`/api/purchase-orders/${id}/close`);
   return unwrapEntity<PurchaseOrderDto>(data);
 }

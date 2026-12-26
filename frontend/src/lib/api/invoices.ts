@@ -3,10 +3,12 @@ import { CursorResponse, normalizeCursorResponse, unwrapEntity } from './types';
 
 export type InvoiceStatus =
   | 'RECEIVED'
+  | 'MATCHING'
   | 'MATCHED'
   | 'EXCEPTION'
   | 'APPROVED'
   | 'POSTED'
+  | 'REJECTED'
   | 'VOID';
 
 export interface InvoiceLineDto {
@@ -20,7 +22,7 @@ export interface InvoiceLineDto {
   vat_rate: string;
   line_amount: string;
   vat_amount: string;
-  total_amount: string;
+  matched_qty?: string;
 }
 
 export interface InvoiceDto {
@@ -95,4 +97,9 @@ export async function createInvoice(payload: CreateInvoicePayload): Promise<Invo
 export async function voidInvoice(id: string, reason: string): Promise<InvoiceDto> {
   const { data } = await apiClient.post<InvoiceDto>(`/api/invoices/${id}/void`, { reason });
   return unwrapEntity<InvoiceDto>(data);
+}
+
+/** Cách gọi hóa đơn trên mọi màn hình: ký hiệu và số. */
+export function invoiceNumber(invoice: Pick<InvoiceDto, 'invoice_series' | 'invoice_number'>): string {
+  return `${invoice.invoice_series}-${invoice.invoice_number}`;
 }

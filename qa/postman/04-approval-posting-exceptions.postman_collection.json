@@ -17,7 +17,11 @@
     { "key": "match_id", "value": "" },
     { "key": "match_etag", "value": "" },
     { "key": "exception_id", "value": "" },
-    { "key": "exception_etag", "value": "" }
+    { "key": "exception_etag", "value": "" },
+    { "key": "exc_po_id", "value": "" },
+    { "key": "exc_po_line_id", "value": "" },
+    { "key": "exc_invoice_id", "value": "" },
+    { "key": "auditor_token", "value": "" }
   ],
   "item": [
     {
@@ -128,7 +132,46 @@
                   "pm.test('Poster JWT exists', function () {",
                   "  pm.expect(token).to.be.a('string').and.not.empty;",
                   "});",
-                  "pm.environment.set('poster_token', token);"
+                  "pm.environment.set('poster_token', token);",
+                  "if (token) {}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.4 Login Auditor",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"{{auditor_username}}\",\n  \"password\": \"{{auditor_password}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/auth/login",
+              "host": ["{{base_url}}"],
+              "path": ["api", "auth", "login"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login Auditor returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "const token = json.access_token || json.accessToken || json.token;",
+                  "pm.test('Auditor JWT exists', function () {",
+                  "  pm.expect(token).to.be.a('string').and.not.empty;",
+                  "});",
+                  "pm.collectionVariables.set('auditor_token', token);",
+                  "pm.environment.set('auditor_token', token);"
                 ]
               }
             }
@@ -760,6 +803,162 @@
       "name": "08 - Exceptions Check (Resolve Validation)",
       "item": [
         {
+          "name": "8.0a Create PO for Variance Exception",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"po_number\": \"P4-EXC-PO-{{run_suffix}}\",\n  \"supplier_id\": \"{{supplier_id}}\",\n  \"order_date\": \"2026-12-24\",\n  \"currency\": \"VND\",\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"item_code\": \"ITEM-P4-EXC\",\n      \"description\": \"Phase 4 variance exception test item\",\n      \"ordered_qty\": 10,\n      \"unit_price\": 100000,\n      \"vat_rate\": 0.1\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/purchase-orders",
+              "host": ["{{base_url}}"],
+              "path": ["api", "purchase-orders"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create Exception PO returns 201', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "const json = pm.response.json();",
+                  "pm.collectionVariables.set('exc_po_id', json.id);",
+                  "pm.collectionVariables.set('exc_po_line_id', json.lines[0].id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8.0b Create GRN for Variance Exception",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"grn_number\": \"P4-EXC-GRN-{{run_suffix}}\",\n  \"purchase_order_id\": \"{{exc_po_id}}\",\n  \"received_date\": \"2026-12-24\",\n  \"lines\": [\n    {\n      \"po_line_id\": \"{{exc_po_line_id}}\",\n      \"received_qty\": 10\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/goods-receipts",
+              "host": ["{{base_url}}"],
+              "path": ["api", "goods-receipts"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create Exception GRN returns 201', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8.0c Create Price-Variance Invoice (+30%)",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"supplier_id\": \"{{supplier_id}}\",\n  \"purchase_order_id\": \"{{exc_po_id}}\",\n  \"invoice_series\": \"1C26EX\",\n  \"invoice_number\": \"EX{{run_suffix}}\",\n  \"issue_date\": \"2026-12-24\",\n  \"currency\": \"VND\",\n  \"subtotal\": 1300000,\n  \"vat_amount\": 130000,\n  \"total\": 1430000,\n  \"lines\": [\n    {\n      \"line_no\": 1,\n      \"po_line_id\": \"{{exc_po_line_id}}\",\n      \"item_code\": \"ITEM-P4-EXC\",\n      \"qty\": 10,\n      \"unit_price\": 130000,\n      \"vat_rate\": 0.1\n    }\n  ]\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/api/invoices",
+              "host": ["{{base_url}}"],
+              "path": ["api", "invoices"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Create Variance Invoice returns 201', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "pm.collectionVariables.set('exc_invoice_id', pm.response.json().id);"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8.0d Run Auto-Match on Variance Invoice",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}" }
+            ],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": {
+              "raw": "{{base_url}}/api/invoices/{{exc_invoice_id}}/match-runs",
+              "host": ["{{base_url}}"],
+              "path": ["api", "invoices", "{{exc_invoice_id}}", "match-runs"]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Auto-Match generates OPEN exceptions', function () {",
+                  "  pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "  const json = pm.response.json();",
+                  "  pm.expect(json.invoiceStatus).to.eql('EXCEPTION');",
+                  "  pm.expect(json.exceptions).to.be.an('array').and.not.empty;",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
           "name": "8.1 Get First OPEN Exception",
           "request": {
             "auth": {
@@ -875,6 +1074,141 @@
                   "pm.test('DISMISS with blank comment returns 422', function () {",
                   "  pm.response.to.have.status(422);",
                   "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "09 - Audit Logs & VAT Input Report (Phase 5)",
+      "item": [
+        {
+          "name": "9.1 Auditor fetches Audit Logs -> 200",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{auditor_token}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/audit-logs?limit=10",
+              "host": ["{{base_url}}"],
+              "path": ["api", "audit-logs"],
+              "query": [{ "key": "limit", "value": "10" }]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Audit logs returns 200', function () { pm.response.to.have.status(200); });",
+                  "const body = pm.response.json();",
+                  "pm.expect(body.data).to.be.an('array').and.not.empty;"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "9.2 Matcher denied Audit Logs -> 403",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{matcher_token}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/audit-logs?limit=10",
+              "host": ["{{base_url}}"],
+              "path": ["api", "audit-logs"],
+              "query": [{ "key": "limit", "value": "10" }]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Matcher denied audit logs with 403', function () { pm.response.to.have.status(403); });"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "9.3 Auditor fetches VAT Input Report (2026-12) -> 200 with posted row",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{auditor_token}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/reports/vat-input?period=2026-12",
+              "host": ["{{base_url}}"],
+              "path": ["api", "reports", "vat-input"],
+              "query": [{ "key": "period", "value": "2026-12" }]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('VAT report returns 200', function () { pm.response.to.have.status(200); });",
+                  "const json = pm.response.json();",
+                  "pm.expect(json.invoice_count).to.be.at.least(1);",
+                  "pm.expect(Number(json.total_vat)).to.be.at.least(100000);",
+                  "pm.expect(json.rows).to.be.an('array').and.not.empty;"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "9.4 Auditor fetches VAT Input Report empty period (2020-01) -> 200 empty",
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{auditor_token}}", "type": "string" }
+              ]
+            },
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/api/reports/vat-input?period=2020-01",
+              "host": ["{{base_url}}"],
+              "path": ["api", "reports", "vat-input"],
+              "query": [{ "key": "period", "value": "2020-01" }]
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Empty VAT report returns 200', function () { pm.response.to.have.status(200); });",
+                  "const json = pm.response.json();",
+                  "pm.expect(json.invoice_count).to.eql(0);",
+                  "pm.expect(Number(json.total_vat)).to.eql(0);",
+                  "pm.expect(json.rows).to.be.an('array').and.empty;"
                 ]
               }
             }

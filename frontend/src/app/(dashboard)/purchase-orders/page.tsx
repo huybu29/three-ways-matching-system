@@ -1,9 +1,18 @@
 'use client';
 
-import { FormEvent, Fragment, useCallback, useEffect, useState } from 'react';
-import { ChevronDown, ChevronRight, Lock, Plus, Trash2, X } from 'lucide-react';
+import { FormEvent, Fragment, useState } from 'react';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { ApiErrorAlert } from '@/components/common/ApiErrorAlert';
+import { DraftLine, LineItems, newLine } from '@/components/documents/LineItems';
+import { ReasonDialog } from '@/components/documents/ReasonDialog';
 import { PoLineCapacityBar } from '@/components/po/PoLineCapacityBar';
+import { Dialog, DialogActions } from '@/components/ui/Dialog';
+import { FilterInput, FilterSelect, SelectField, TextField } from '@/components/ui/Field';
+import { useNotice } from '@/components/ui/Notice';
+import { EmptyRow, FilterBar, LoadMore, PageHeader } from '@/components/ui/Page';
+import { Status } from '@/components/ui/Status';
+import { LedgerScroll } from '@/components/ui/LedgerScroll';
 import {
   closePurchaseOrder,
   createPurchaseOrder,
@@ -12,582 +21,364 @@ import {
   PoStatus,
   PurchaseOrderDto,
 } from '@/lib/api/purchaseOrders';
-import { listSuppliers, SupplierDto } from '@/lib/api/suppliers';
-import { isProblemDetailError, ProblemDetailError } from '@/lib/api/types';
 import { useAuth } from '@/lib/auth/AuthContext';
-
-interface DraftPoLine {
-  item_code: string;
-  description: string;
-  ordered_qty: string;
-  unit_price: string;
-  vat_rate: string;
-}
+import { formatDate, formatMoney, formatQty, formatRate, todayLocal } from '@/lib/format';
+import { PO_STATUS } from '@/lib/labels';
+import { asProblem } from '@/lib/problem';
+import { useSuppliers } from '@/lib/queries';
+import { useSettled } from '@/lib/useSettled';
 
 export default function PurchaseOrdersPage() {
   const { hasAnyRole } = useAuth();
-  const canWritePo = hasAnyRole(['ADMIN', 'MATCHER']);
+  const canCreate = hasAnyRole(['ADMIN', 'MATCHER']);
+  const canClose = hasAnyRole(['ADMIN', 'APPROVER']);
+  const queryClient = useQueryClient();
+  const { notify } = useNotice();
+  const { nameOf } = useSuppliers();
 
-  const [orders, setOrders] = useState<PurchaseOrderDto[]>([]);
-  const [suppliers, setSuppliers] = useState<SupplierDto[]>([]);
-  const [statusFilter, setStatusFilter] = useState<PoStatus | ''>('');
-  const [poSearch, setPoSearch] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [pageError, setPageError] = useState<ProblemDetailError | null>(null);
-
+  const [status, setStatus] = useState<PoStatus | ''>('');
+  const [search, setSearch] = useState('');
+  const poNumber = useSettled(search.trim());
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [poDetails, setPoDetails] = useState<Record<string, PurchaseOrderDto>>({});
+  const [creating, setCreating] = useState(false);
+  const [closing, setClosing] = useState<PurchaseOrderDto | null>(null);
 
-  const [modalOpen, setModalOpen] = useState(false);
+  const query = useInfiniteQuery({
+    queryKey: ['purchase-orders', 'list', status, poNumber],
+    queryFn: ({ pageParam }) =>
+      listPurchaseOrders({
+        status: status || undefined,
+        po_number: poNumber || undefined,
+        limit: 30,
+        cursor: pageParam,
+      }),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
+  });
+  const close = useMutation({
+    mutationFn: (order: PurchaseOrderDto) => closePurchaseOrder(order.id, order.version),
+    onSuccess: async (order) => {
+      await queryClient.invalidateQueries();
+      setClosing(null);
+      notify(`Đã đóng đơn ${order.po_number}`);
+    },
+  });
+
+  const orders = query.data?.pages.flatMap((page) => page.items) ?? [];
+  const columns = canClose ? 6 : 5;
+
+  return (
+    <>
+      <PageHeader
+        title="Đơn đặt hàng"
+        actions={
+          canCreate && (
+            <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+              Tạo đơn đặt hàng
+            </button>
+          )
+        }
+      />
+
+      <FilterBar>
+        <FilterInput label="Số đơn" type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <FilterSelect label="Trạng thái" value={status} onChange={(e) => setStatus(e.target.value as PoStatus | '')}>
+          <option value="">Tất cả</option>
+          {Object.entries(PO_STATUS).map(([value, label]) => (
+            <option key={value} value={value}>
+              {label.text}
+            </option>
+          ))}
+        </FilterSelect>
+      </FilterBar>
+
+      <ApiErrorAlert error={asProblem(query.error)} onReloadResource={() => query.refetch()} />
+
+      <LedgerScroll label="Bảng đơn đặt hàng">
+        <table className="ledger">
+          <caption className="sr-only">Danh sách đơn đặt hàng, mới nhất trước</caption>
+          <thead>
+            <tr>
+              <th scope="col">Số đơn</th>
+              <th scope="col">Nhà cung cấp</th>
+              <th scope="col">Ngày đặt</th>
+              <th scope="col" className="num">
+                Tiền hàng
+              </th>
+              <th scope="col">Trạng thái</th>
+              {canClose && (
+                <th scope="col">
+                  <span className="sr-only">Thao tác</span>
+                </th>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {orders.length === 0 && (
+              <EmptyRow columns={columns} loading={query.isLoading} failed={query.isError}>
+                {poNumber || status ? 'Không có đơn nào khớp bộ lọc.' : 'Chưa có đơn đặt hàng nào.'}
+              </EmptyRow>
+            )}
+            {orders.map((order) => {
+              const expanded = expandedId === order.id;
+              return (
+                <Fragment key={order.id}>
+                  <tr>
+                    <th scope="row">
+                      <button
+                        type="button"
+                        className="flex items-center gap-1.5 whitespace-nowrap text-left font-semibold text-pen hover:underline"
+                        aria-expanded={expanded}
+                        onClick={() => setExpandedId(expanded ? null : order.id)}
+                      >
+                        {expanded ? <ChevronDown size={18} aria-hidden /> : <ChevronRight size={18} aria-hidden />}
+                        {order.po_number}
+                      </button>
+                    </th>
+                    <td className="clip" title={nameOf(order.supplier_id)}>
+                      {nameOf(order.supplier_id)}
+                    </td>
+                    <td className="date">{formatDate(order.order_date)}</td>
+                    <td className="num">{formatMoney(order.total_amount, order.currency)}</td>
+                    <td>
+                      <Status label={PO_STATUS[order.status]} fallback={order.status} />
+                    </td>
+                    {canClose && (
+                      <td className="text-right">
+                        {order.status === 'OPEN' && (
+                          <button
+                            type="button"
+                            className="btn btn-row"
+                            onClick={() => {
+                              close.reset();
+                              setClosing(order);
+                            }}
+                            aria-label={`Đóng đơn ${order.po_number}`}
+                          >
+                            Đóng đơn
+                          </button>
+                        )}
+                      </td>
+                    )}
+                  </tr>
+                  {expanded && (
+                    <tr>
+                      <td colSpan={columns} className="!bg-slip-po !px-5 !py-4">
+                        <OrderLines orderId={order.id} />
+                      </td>
+                    </tr>
+                  )}
+                </Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </LedgerScroll>
+      <LoadMore
+        hasMore={Boolean(query.hasNextPage)}
+        loading={query.isFetchingNextPage}
+        onLoad={() => query.fetchNextPage()}
+        label="Xem thêm đơn đặt hàng"
+      />
+
+      {creating && (
+        <CreateOrderDialog
+          onClose={() => setCreating(false)}
+          onCreated={(order) => {
+            setCreating(false);
+            setExpandedId(order.id);
+            notify(`Đã tạo đơn đặt hàng ${order.po_number}`);
+          }}
+        />
+      )}
+      {closing && (
+        <ReasonDialog
+          title={`Đóng đơn ${closing.po_number}?`}
+          confirmLabel="Đóng đơn"
+          danger
+          pending={close.isPending}
+          error={asProblem(close.error)}
+          onConfirm={() => close.mutate(closing)}
+          onClose={() => setClosing(null)}
+          onReload={async () => {
+            await query.refetch();
+            setClosing(null);
+          }}
+        >
+          <p>Đơn đã đóng thì không nhập kho hay ghép hóa đơn vào được nữa, và không mở lại được.</p>
+        </ReasonDialog>
+      )}
+    </>
+  );
+}
+
+function OrderLines({ orderId }: { orderId: string }) {
+  const query = useQuery({ queryKey: ['purchase-order', orderId], queryFn: () => getPurchaseOrder(orderId) });
+  if (query.error) return <ApiErrorAlert error={asProblem(query.error)} onReloadResource={() => query.refetch()} />;
+  if (!query.data) return <p className="text-ink-soft">Đang tải…</p>;
+  const { lines = [], currency } = query.data;
+
+  return (
+    <table className="ledger">
+      <caption className="sr-only">Dòng hàng của đơn {query.data.po_number}</caption>
+      <thead>
+        <tr>
+          <th scope="col">Mặt hàng</th>
+          <th scope="col" className="num">
+            Đơn giá
+          </th>
+          <th scope="col" className="num">
+            Thuế suất
+          </th>
+          <th scope="col" className="num">
+            Đặt
+          </th>
+          <th scope="col" className="num">
+            Đã nhập kho
+          </th>
+          <th scope="col">Đã dùng cho hóa đơn</th>
+        </tr>
+      </thead>
+      <tbody>
+        {lines.map((line) => (
+          <tr key={line.id}>
+            <th scope="row">
+              {line.item_code}
+              {line.description && <div className="font-normal">{line.description}</div>}
+              {line.item_category && <div className="font-normal text-ink-soft">Nhóm hàng {line.item_category}</div>}
+            </th>
+            <td className="num">{formatMoney(line.unit_price, currency)}</td>
+            <td className="num">{formatRate(line.vat_rate)}</td>
+            <td className="num">{formatQty(line.ordered_qty)}</td>
+            <td className="num">{formatQty(line.capacity?.received_qty)}</td>
+            <td>
+              <PoLineCapacityBar
+                orderedQty={line.ordered_qty}
+                allocatedQty={line.capacity?.allocated_qty ?? 0}
+                reservedQty={line.capacity?.reserved_qty ?? 0}
+                availableQty={line.capacity?.available_qty}
+              />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+interface OrderDraftLine extends DraftLine {
+  item_category: string;
+}
+
+const newOrderLine = (): OrderDraftLine => ({ ...newLine(), item_category: '' });
+
+function CreateOrderDialog({
+  onClose,
+  onCreated,
+}: {
+  onClose: () => void;
+  onCreated: (order: PurchaseOrderDto) => void;
+}) {
+  const queryClient = useQueryClient();
+  const { suppliers } = useSuppliers();
   const [poNumber, setPoNumber] = useState('');
   const [supplierId, setSupplierId] = useState('');
-  const [orderDate, setOrderDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [orderDate, setOrderDate] = useState(todayLocal);
   const [currency, setCurrency] = useState<'VND' | 'USD'>('VND');
-  const [lines, setLines] = useState<DraftPoLine[]>([
-    { item_code: 'ITEM-01', description: '', ordered_qty: '10', unit_price: '100000', vat_rate: '0.10' },
-  ]);
-  const [saving, setSaving] = useState(false);
-  const [formError, setFormError] = useState<ProblemDetailError | null>(null);
+  const [lines, setLines] = useState<OrderDraftLine[]>(() => [newOrderLine()]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setPageError(null);
-    try {
-      const [poRes, supRes] = await Promise.all([
-        listPurchaseOrders({
-          status: statusFilter || undefined,
-          po_number: poSearch.trim() || undefined,
-          limit: 30,
-        }),
-        listSuppliers({ limit: 100 }),
-      ]);
-      setOrders(poRes.items);
-      setSuppliers(supRes.items);
-    } catch (err) {
-      if (isProblemDetailError(err)) setPageError(err);
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter, poSearch]);
-
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all([
-      listPurchaseOrders({
-        status: statusFilter || undefined,
-        po_number: poSearch.trim() || undefined,
-        limit: 30,
-      }),
-      listSuppliers({ limit: 100 }),
-    ])
-      .then(([poRes, supRes]) => {
-        if (cancelled) return;
-        setOrders(poRes.items);
-        setSuppliers(supRes.items);
-      })
-      .catch((err) => {
-        if (!cancelled && isProblemDetailError(err)) setPageError(err);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [statusFilter, poSearch]);
-
-  async function toggleExpand(poId: string) {
-    if (expandedId === poId) {
-      setExpandedId(null);
-      return;
-    }
-    setExpandedId(poId);
-    try {
-      const detail = await getPurchaseOrder(poId);
-      setPoDetails((prev) => ({ ...prev, [poId]: detail }));
-    } catch (err) {
-      if (isProblemDetailError(err)) setPageError(err);
-    }
-  }
-
-  async function handleClosePo(poId: string) {
-    setPageError(null);
-    try {
-      const updated = await closePurchaseOrder(poId);
-      setPoDetails((prev) => ({ ...prev, [poId]: updated }));
-      await loadData();
-    } catch (err) {
-      if (isProblemDetailError(err)) setPageError(err);
-    }
-  }
-
-  function openCreateModal() {
-    setPoNumber(`PO-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`);
-    setSupplierId(suppliers[0]?.id || '');
-    setOrderDate(new Date().toISOString().slice(0, 10));
-    setCurrency('VND');
-    setLines([
-      { item_code: 'ITEM-01', description: '', ordered_qty: '10', unit_price: '100000', vat_rate: '0.10' },
-    ]);
-    setFormError(null);
-    setModalOpen(true);
-  }
-
-  async function handleCreateSubmit(e: FormEvent) {
-    e.preventDefault();
-    setFormError(null);
-    setSaving(true);
-    try {
-      await createPurchaseOrder({
+  const create = useMutation({
+    mutationFn: () =>
+      createPurchaseOrder({
         po_number: poNumber.trim().toUpperCase(),
         supplier_id: supplierId,
         order_date: orderDate,
         currency,
-        lines: lines.map((line, idx) => ({
-          line_no: idx + 1,
+        lines: lines.map((line, index) => ({
+          line_no: index + 1,
           item_code: line.item_code.trim().toUpperCase(),
+          item_category: line.item_category.trim() || undefined,
           description: line.description.trim() || undefined,
-          ordered_qty: Number(line.ordered_qty),
+          ordered_qty: Number(line.qty),
           unit_price: Number(line.unit_price),
           vat_rate: Number(line.vat_rate),
         })),
-      });
-      setModalOpen(false);
-      await loadData();
-    } catch (err) {
-      if (isProblemDetailError(err)) setFormError(err);
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  const supplierMap = new Map(suppliers.map((s) => [s.id, `${s.code} - ${s.name}`]));
+      }),
+    onSuccess: async (order) => {
+      await queryClient.invalidateQueries();
+      onCreated(order);
+    },
+  });
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white">Đơn đặt hàng (Purchase Orders)</h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Theo dõi trạng thái PO và thanh tiến trình hạn mức (Allocated / Reserved / Còn lại) trên từng dòng hàng.
-          </p>
-        </div>
-
-        {canWritePo && (
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500"
+    <Dialog title="Tạo đơn đặt hàng" onClose={onClose} width="54rem">
+      <ApiErrorAlert error={asProblem(create.error)} />
+      <form
+        className="space-y-6"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          create.mutate();
+        }}
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <TextField
+            label="Số đơn đặt hàng"
+            required
+            maxLength={50}
+            value={poNumber}
+            onChange={(e) => setPoNumber(e.target.value)}
+          />
+          <SelectField label="Nhà cung cấp" required value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+            <option value="">Chọn nhà cung cấp</option>
+            {suppliers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.code} {s.name}
+              </option>
+            ))}
+          </SelectField>
+          <TextField
+            label="Ngày đặt"
+            type="date"
+            required
+            value={orderDate}
+            onChange={(e) => setOrderDate(e.target.value)}
+          />
+          <SelectField
+            label="Loại tiền"
+            required
+            value={currency}
+            onChange={(e) => setCurrency(e.target.value as 'VND' | 'USD')}
           >
-            <Plus className="h-4 w-4" />
-            Tạo PO mới
-          </button>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4">
-        <input
-          type="text"
-          value={poSearch}
-          onChange={(e) => {
-            setLoading(true);
-            setPageError(null);
-            setPoSearch(e.target.value);
-          }}
-          placeholder="Tìm theo số PO..."
-          className="min-w-[220px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white outline-none focus:border-indigo-500"
-        />
-        <select
-          value={statusFilter}
-          onChange={(e) => {
-            setLoading(true);
-            setPageError(null);
-            setStatusFilter(e.target.value as PoStatus | '');
-          }}
-          className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200 outline-none"
-        >
-          <option value="">Tất cả trạng thái</option>
-          <option value="OPEN">OPEN (Đang mở)</option>
-          <option value="CLOSED">CLOSED (Đã đóng)</option>
-        </select>
-        <button
-          type="button"
-          onClick={loadData}
-          className="rounded-lg bg-slate-800 px-4 py-2 text-sm font-medium text-slate-200 hover:bg-slate-700"
-        >
-          Lọc dữ liệu
-        </button>
-      </div>
-
-      <ApiErrorAlert error={pageError} onReloadResource={loadData} />
-
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900/50">
-        <table className="w-full border-collapse text-left text-sm">
-          <thead>
-            <tr className="border-b border-slate-800 bg-slate-900 text-xs uppercase text-slate-400">
-              <th className="w-10 px-3 py-3" />
-              <th className="px-4 py-3">Số PO</th>
-              <th className="px-4 py-3">Nhà cung cấp</th>
-              <th className="px-4 py-3">Ngày đặt</th>
-              <th className="px-4 py-3 text-right">Tổng tiền</th>
-              <th className="px-4 py-3 text-center">Trạng thái</th>
-              {canWritePo && <th className="px-4 py-3 text-right">Thao tác</th>}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/80">
-            {loading ? (
-              <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                  Đang tải danh sách đơn đặt hàng...
-                </td>
-              </tr>
-            ) : orders.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                  Chưa có đơn đặt hàng nào.
-                </td>
-              </tr>
-            ) : (
-              orders.map((po) => {
-                const isExpanded = expandedId === po.id;
-                const detail = poDetails[po.id];
-                return (
-                  <Fragment key={po.id}>
-                    <tr
-                      key={po.id}
-                      onClick={() => toggleExpand(po.id)}
-                      className="cursor-pointer hover:bg-slate-800/40"
-                    >
-                      <td className="px-3 py-3 text-slate-400">
-                        {isExpanded ? (
-                          <ChevronDown className="h-4 w-4" />
-                        ) : (
-                          <ChevronRight className="h-4 w-4" />
-                        )}
-                      </td>
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-indigo-300">
-                        {po.po_number}
-                      </td>
-                      <td className="px-4 py-3 text-slate-200">
-                        {supplierMap.get(po.supplier_id) || po.supplier_id}
-                      </td>
-                      <td className="px-4 py-3 text-slate-300">{po.order_date}</td>
-                      <td className="px-4 py-3 text-right font-mono text-white">
-                        {Number(po.total_amount).toLocaleString('vi-VN')} {po.currency}
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                            po.status === 'OPEN'
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-slate-800 text-slate-400'
-                          }`}
-                        >
-                          {po.status}
-                        </span>
-                      </td>
-                      {canWritePo && (
-                        <td
-                          className="px-4 py-3 text-right"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {po.status === 'OPEN' && (
-                            <button
-                              type="button"
-                              onClick={() => handleClosePo(po.id)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs text-slate-300 hover:border-amber-500/50 hover:text-amber-200"
-                            >
-                              <Lock className="h-3 w-3" />
-                              Đóng PO
-                            </button>
-                          )}
-                        </td>
-                      )}
-                    </tr>
-
-                    {isExpanded && (
-                      <tr key={`${po.id}-lines`} className="bg-slate-950/70">
-                        <td colSpan={7} className="px-6 py-4">
-                          <div className="mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Chi tiết dòng hàng & Hạn mức đối chiếu
-                          </div>
-                          {!detail?.lines ? (
-                            <div className="text-xs text-slate-400">Đang tải chi tiết dòng PO...</div>
-                          ) : (
-                            <div className="overflow-x-auto rounded-lg border border-slate-800">
-                              <table className="w-full text-left text-xs">
-                                <thead className="border-b border-slate-800 bg-slate-900 text-slate-400">
-                                  <tr>
-                                    <th className="px-3 py-2">#</th>
-                                    <th className="px-3 py-2">Mã hàng</th>
-                                    <th className="px-3 py-2 text-right">SL Đặt</th>
-                                    <th className="px-3 py-2 text-right">Đơn giá</th>
-                                    <th className="px-3 py-2 text-right">VAT</th>
-                                    <th className="px-3 py-2">Tiến trình hạn mức PO Line</th>
-                                  </tr>
-                                </thead>
-                                <tbody className="divide-y divide-slate-800/70">
-                                  {detail.lines.map((line) => (
-                                    <tr key={line.id}>
-                                      <td className="px-3 py-2.5 font-mono text-slate-400">
-                                        {line.line_no}
-                                      </td>
-                                      <td className="px-3 py-2.5">
-                                        <div className="font-mono font-semibold text-white">
-                                          {line.item_code}
-                                        </div>
-                                        {line.description && (
-                                          <div className="text-slate-400">{line.description}</div>
-                                        )}
-                                      </td>
-                                      <td className="px-3 py-2.5 text-right font-mono text-slate-200">
-                                        {Number(line.ordered_qty).toLocaleString('vi-VN')}
-                                      </td>
-                                      <td className="px-3 py-2.5 text-right font-mono text-slate-200">
-                                        {Number(line.unit_price).toLocaleString('vi-VN')}
-                                      </td>
-                                      <td className="px-3 py-2.5 text-right font-mono text-slate-300">
-                                        {(Number(line.vat_rate) * 100).toFixed(0)}%
-                                      </td>
-                                      <td className="px-3 py-2.5">
-                                        <PoLineCapacityBar
-                                          orderedQty={line.ordered_qty}
-                                          allocatedQty={line.capacity?.allocated_qty ?? 0}
-                                          reservedQty={line.capacity?.reserved_qty ?? 0}
-                                          availableQty={line.capacity?.available_qty}
-                                          receivedQty={line.capacity?.received_qty}
-                                        />
-                                      </td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h2 className="text-lg font-semibold text-white">Tạo Đơn đặt hàng (PO) mới</h2>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="mt-4">
-              <ApiErrorAlert error={formError} />
-            </div>
-
-            <form onSubmit={handleCreateSubmit} className="mt-4 space-y-4">
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">Số PO *</label>
-                  <input
-                    type="text"
-                    required
-                    value={poNumber}
-                    onChange={(e) => setPoNumber(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-sm text-white uppercase"
-                  />
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="mb-1 block text-xs font-medium text-slate-300">
-                    Nhà cung cấp *
-                  </label>
-                  <select
-                    required
-                    value={supplierId}
-                    onChange={(e) => setSupplierId(e.target.value)}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="">-- Chọn nhà cung cấp --</option>
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.code} - {s.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-300">Tiền tệ</label>
-                  <select
-                    value={currency}
-                    onChange={(e) => setCurrency(e.target.value as 'VND' | 'USD')}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="VND">VND</option>
-                    <option value="USD">USD</option>
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">Ngày đặt hàng *</label>
-                <input
-                  type="date"
-                  required
-                  value={orderDate}
-                  onChange={(e) => setOrderDate(e.target.value)}
-                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase text-slate-400">
-                    Danh sách dòng hàng
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setLines((prev) => [
-                        ...prev,
-                        {
-                          item_code: `ITEM-0${prev.length + 1}`,
-                          description: '',
-                          ordered_qty: '1',
-                          unit_price: '100000',
-                          vat_rate: '0.10',
-                        },
-                      ])
-                    }
-                    className="inline-flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 text-xs text-indigo-300 hover:bg-slate-700"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Thêm dòng
-                  </button>
-                </div>
-
-                {lines.map((line, index) => (
-                  <div
-                    key={index}
-                    className="grid grid-cols-12 items-end gap-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3"
-                  >
-                    <div className="col-span-3">
-                      <label className="mb-1 block text-[11px] text-slate-400">Mã hàng *</label>
-                      <input
-                        type="text"
-                        required
-                        value={line.item_code}
-                        onChange={(e) => {
-                          const next = [...lines];
-                          next[index].item_code = e.target.value;
-                          setLines(next);
-                        }}
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div className="col-span-3">
-                      <label className="mb-1 block text-[11px] text-slate-400">Mô tả</label>
-                      <input
-                        type="text"
-                        value={line.description}
-                        onChange={(e) => {
-                          const next = [...lines];
-                          next[index].description = e.target.value;
-                          setLines(next);
-                        }}
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="mb-1 block text-[11px] text-slate-400">Số lượng *</label>
-                      <input
-                        type="number"
-                        step="0.0001"
-                        min="0.0001"
-                        required
-                        value={line.ordered_qty}
-                        onChange={(e) => {
-                          const next = [...lines];
-                          next[index].ordered_qty = e.target.value;
-                          setLines(next);
-                        }}
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div className="col-span-2">
-                      <label className="mb-1 block text-[11px] text-slate-400">Đơn giá *</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        required
-                        value={line.unit_price}
-                        onChange={(e) => {
-                          const next = [...lines];
-                          next[index].unit_price = e.target.value;
-                          setLines(next);
-                        }}
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div className="col-span-1">
-                      <label className="mb-1 block text-[11px] text-slate-400">VAT</label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        max="1"
-                        required
-                        value={line.vat_rate}
-                        onChange={(e) => {
-                          const next = [...lines];
-                          next[index].vat_rate = e.target.value;
-                          setLines(next);
-                        }}
-                        className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 font-mono text-xs text-white"
-                      />
-                    </div>
-                    <div className="col-span-1 flex justify-end">
-                      {lines.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setLines((prev) => prev.filter((_, i) => i !== index))}
-                          className="rounded p-1.5 text-slate-400 hover:bg-rose-950/50 hover:text-rose-400"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="flex justify-end gap-3 border-t border-slate-800 pt-4">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-300 hover:bg-slate-800"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-                >
-                  {saving ? 'Đang tạo PO...' : 'Lưu đơn đặt hàng'}
-                </button>
-              </div>
-            </form>
-          </div>
+            <option value="VND">Đồng (VND)</option>
+            <option value="USD">Đô la Mỹ (USD)</option>
+          </SelectField>
         </div>
-      )}
-    </div>
+
+        <LineItems
+          lines={lines}
+          onChange={setLines}
+          createLine={newOrderLine}
+          currency={currency}
+          extra={(line, update) => (
+            <TextField
+              label="Nhóm hàng"
+              hint="Để áp dụng chính sách dung sai riêng của nhóm"
+              maxLength={100}
+              value={line.item_category}
+              onChange={(e) => update({ item_category: e.target.value })}
+            />
+          )}
+        />
+
+        <DialogActions>
+          <button type="button" className="btn" onClick={onClose}>
+            Thôi
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={create.isPending}>
+            {create.isPending ? 'Đang lưu…' : 'Tạo đơn đặt hàng'}
+          </button>
+        </DialogActions>
+      </form>
+    </Dialog>
   );
 }

@@ -1,5 +1,11 @@
 package com.tmw.backend.matching.service;
 
+import java.util.Collections;
+import com.tmw.backend.matching.dto.MatchRunRequest;
+import com.tmw.backend.matching.strategy.AutoMatchingStrategy.LineIssueType;
+import com.tmw.backend.purchaseorder.api.PoLineCandidateInfo;
+import com.tmw.backend.invoice.api.InvoiceStatus;
+import com.tmw.backend.audit.api.AuditContextHolder;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -107,6 +113,16 @@ public class MatchRunService {
     @Transactional
     @Audited(action = "AUTO_MATCH", entityType = "INVOICE", entityId = "#invoiceId")
     public MatchRunResponse runAutoMatch(UUID invoiceId, UUID triggeredBy) {
+        return execute(invoiceId, triggeredBy, MatchRunRequest.AUTOMATIC);
+    }
+
+    @Transactional
+    @Audited(action = "AUTO_MATCH", entityType = "INVOICE", entityId = "#invoiceId")
+    public MatchRunResponse runAutoMatch(UUID invoiceId, UUID triggeredBy, MatchRunRequest request) {
+        return execute(invoiceId, triggeredBy, request);
+    }
+
+    private MatchRunResponse execute(UUID invoiceId, UUID triggeredBy, MatchRunRequest request) {
         if (invoiceId == null) {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "invoiceId không được để trống");
         }
@@ -114,8 +130,16 @@ public class MatchRunService {
             throw new BusinessException(ErrorCode.VALIDATION_ERROR, "triggeredBy không được để trống");
         }
 
-        // 1. Khóa hóa đơn FOR UPDATE NOWAIT (lần 2 đồng thời -> 409 LOCK_CONFLICT) và chuyển RECEIVED -> MATCHING
+        InvoiceStatus statusBefore = invoiceApi.findById(invoiceId).map(InvoiceInfo::status).orElse(null);
+
+        // 1. Khóa hóa đơn FOR UPDATE NOWAIT (lần 2 đồng thời -> 409 LOCK_CONFLICT) và chuyển RECEIVED/EXCEPTION -> MATCHING
         invoiceLifecycleApi.startMatching(invoiceId);
+        if (statusBefore != null) {
+            AuditContextHolder.setManualBeforeSnapshot(Map.of(
+                    "invoiceId", invoiceId.toString(),
+                    "invoiceStatus", statusBefore.name()
+            ));
+        }
 
         if (matchProposalRepository.existsByInvoiceIdAndStatusIn(invoiceId, ACTIVE_MATCH_STATUSES)) {
             throw new BusinessException(
@@ -126,7 +150,7 @@ public class MatchRunService {
 
         InvoiceInfo invoice = invoiceApi.findById(invoiceId)
                 .orElseThrow(() -> new BusinessException(
-                        ErrorCode.RESOURCE_NOT_FOUND,
+                        ErrorCode.NOT_FOUND,
                         "Không tìm thấy hóa đơn: " + invoiceId
                 ));
 
@@ -169,7 +193,7 @@ public class MatchRunService {
             }
         }
 
-        // 2. Xác định chính sách dung sai hiện hành có yêu cầu GRN hay không
+        // 2. Chính sách mặc định của hóa đơn (chưa xét nhóm hàng); luôn chọn theo tổng giá trị hóa đơn
         BigDecimal docAmount = invoice.total() != null
                 ? invoice.total()
                 : pendingLines.stream()
@@ -177,7 +201,8 @@ public class MatchRunService {
                         .reduce(BigDecimal.ZERO, BigDecimal::add)
                         .setScale(MONEY_SCALE, ROUNDING);
 
-        ToleranceEvaluation policyProbe = toleranceEvaluationApi.evaluate(
+        ToleranceEvaluation policyProbe = toleranceEvaluationApi.evaluateWithPolicy(
+                request.policyId(),
                 invoice.supplierId(),
                 null,
                 docAmount,
@@ -186,34 +211,68 @@ public class MatchRunService {
                 ZERO,
                 false
         );
-        boolean requireGrn = !policyProbe.grnRequirementMet();
-
         // 3. Tìm ứng viên (luôn truyền requireGrn = false để phân biệt MISSING_PO và MISSING_GRN)
-        UUID invoicePoIdHint = invoiceApi.findPurchaseOrderId(invoiceId).orElse(null);
-        Map<UUID, UUID> poLineHints = invoiceApi.findPoLineHintsByInvoiceId(invoiceId);
+        // Người dùng đã chỉ định PO thì lựa chọn đó thay cho PO và dòng PO ghi trên hóa đơn
+        boolean poChosenByUser = !request.candidatePoIds().isEmpty();
+        for (UUID poId : request.candidatePoIds()) {
+            if (!purchaseOrderApi.existsById(poId)) {
+                throw new BusinessException(
+                        ErrorCode.RESOURCE_NOT_FOUND, "Không tìm thấy đơn đặt hàng trong candidate_po_ids: " + poId
+                );
+            }
+        }
+        UUID invoicePoIdHint = poChosenByUser ? null : invoiceApi.findPurchaseOrderId(invoiceId).orElse(null);
+        Map<UUID, UUID> poLineHints = poChosenByUser ? Map.of() : invoiceApi.findPoLineHintsByInvoiceId(invoiceId);
+        List<UUID> poIdsToSearch = poChosenByUser
+                ? request.candidatePoIds()
+                : Collections.singletonList(invoicePoIdHint);
 
         List<LineCandidateBundle> bundles = new ArrayList<>(pendingLines.size());
+        Map<UUID, Boolean> requireGrnByLineId = new LinkedHashMap<>();
+        Map<UUID, PoLineCandidateInfo> exhaustedByLineId = new LinkedHashMap<>();
         for (InvoiceLineInfo line : pendingLines) {
-            List<PoLineCandidateResult> candidates = candidateFinder.findCandidates(new CandidateSearchCriteria(
-                    invoicePoIdHint,
-                    null,
-                    poLineHints.get(line.id()),
-                    invoice.supplierId(),
-                    line.itemCode(),
-                    null,
-                    null,
-                    line.unitPrice(),
-                    line.unmatchedQty(),
-                    null,
-                    null,
-                    false,
-                    MAX_CANDIDATES_PER_LINE
-            ));
+            List<PoLineCandidateResult> candidates = new ArrayList<>();
+            for (UUID poId : poIdsToSearch) {
+                candidates.addAll(candidateFinder.findCandidates(new CandidateSearchCriteria(
+                        poId,
+                        null,
+                        poLineHints.get(line.id()),
+                        invoice.supplierId(),
+                        line.itemCode(),
+                        null,
+                        null,
+                        line.unitPrice(),
+                        line.unmatchedQty(),
+                        null,
+                        null,
+                        false,
+                        MAX_CANDIDATES_PER_LINE
+                )));
+            }
             bundles.add(new LineCandidateBundle(line, candidates));
+
+            // Yêu cầu GRN theo chính sách của nhóm hàng trên dòng PO phù hợp nhất
+            ToleranceEvaluation linePolicy = candidates.isEmpty() || candidates.get(0).itemCategory() == null
+                    ? policyProbe
+                    : toleranceEvaluationApi.evaluateWithPolicy(
+                            request.policyId(), invoice.supplierId(), candidates.get(0).itemCategory(), docAmount,
+                            ZERO, ZERO, ZERO, false
+                    );
+            requireGrnByLineId.put(line.id(), !linePolicy.grnRequirementMet());
+
+            if (candidates.isEmpty()) {
+                for (UUID poId : poIdsToSearch) {
+                    purchaseOrderApi.findExhaustedCandidate(
+                            poId, poLineHints.get(line.id()), invoice.supplierId(), line.itemCode()
+                    ).ifPresent(exhausted -> exhaustedByLineId.putIfAbsent(line.id(), exhausted));
+                }
+            }
         }
 
         // 4. Phân bổ (1-n, n-1, giao hàng nhiều đợt / nhiều GRN từng phần)
-        AllocationPlan plan = autoMatchingStrategy.planAllocations(bundles, requireGrn);
+        AllocationPlan plan = autoMatchingStrategy.planAllocations(
+                bundles, line -> requireGrnByLineId.getOrDefault(line.id(), true)
+        );
 
         // 5a. Kiểm tra tiền tệ PO trước khi giữ chỗ hạn mức (tránh hóa đơn USD giữ chỗ trên PO VND)
         Set<UUID> candidatePoIds = new LinkedHashSet<>();
@@ -235,7 +294,12 @@ public class MatchRunService {
         List<CreateMatchExceptionCommand> nonVarianceCommands = new ArrayList<>();
 
         for (LineIssue issue : plan.issues()) {
-            nonVarianceCommands.add(toExceptionCommand(invoice, issue));
+            PoLineCandidateInfo exhausted = issue.type() == LineIssueType.MISSING_PO
+                    ? exhaustedByLineId.get(issue.invoiceLine().id())
+                    : null;
+            nonVarianceCommands.add(exhausted != null
+                    ? buildExhaustedPoCommand(invoiceId, issue, exhausted)
+                    : toExceptionCommand(invoice, issue));
         }
 
         boolean currencyChecked = false;
@@ -278,7 +342,7 @@ public class MatchRunService {
                             p.candidate().poLineId(),
                             p.matchedQty(),
                             p.poLineAmount(),
-                            requireGrn
+                            requireGrnByLineId.getOrDefault(p.invoiceLine().id(), true)
                     ))
                     .toList();
 
@@ -318,15 +382,12 @@ public class MatchRunService {
                         poCurrency
                 );
 
-                BigDecimal invoiceLineSliceAmount = pair.matchedQty()
-                        .multiply(pair.invoiceLine().unitPrice())
-                        .setScale(MONEY_SCALE, ROUNDING);
-
                 boolean grnPresent = pair.grnLineId() != null;
-                ToleranceEvaluation eval = toleranceEvaluationApi.evaluate(
+                ToleranceEvaluation eval = toleranceEvaluationApi.evaluateWithPolicy(
+                        request.policyId(),
                         invoice.supplierId(),
-                        null,
-                        invoiceLineSliceAmount,
+                        pair.candidate().itemCategory(),
+                        docAmount,
                         variance.qtyVariancePct(),
                         variance.priceVariancePct(),
                         variance.amountVariance(),
@@ -488,6 +549,16 @@ public class MatchRunService {
                 || (savedMatch != null && savedMatch.isHasVarianceException());
         InvoiceLifecycleSnapshot finalInvoice;
         if (hasExceptions) {
+            // Ngoại lệ của lần chạy trước mà lần này đã kiểm tra lại và không còn thấy thì đóng, tránh chặn duyệt oan
+            List<UUID> obsoleteIds = existingOpen.stream()
+                    .filter(ex -> closableTypes.contains(ex.exceptionType()))
+                    .map(MatchExceptionDto::id)
+                    .filter(id -> !seenExceptionIds.contains(id))
+                    .toList();
+            exceptionFactoryService.waiveOpenExceptions(
+                    obsoleteIds, triggeredBy, "Không còn xuất hiện ở lần đối chiếu mới nhất"
+            );
+
             String summaryReason = buildExceptionSummaryReason(unresolvedExceptions);
             finalInvoice = invoiceLifecycleApi.completeMatching(invoiceId, true, summaryReason);
         } else {
@@ -618,6 +689,25 @@ public class MatchRunService {
                             issue.availableQty()
                     )
             );
+            case QTY_VARIANCE -> new CreateMatchExceptionCommand(
+                    invoice.id(),
+                    line.id(),
+                    ref != null ? ref.poLineId() : null,
+                    null,
+                    ExceptionType.QTY_VARIANCE,
+                    issue.message(),
+                    ExceptionDetailsStandard.varianceDetails(
+                            "QUANTITY",
+                            issue.availableQty(),
+                            issue.requestedQty(),
+                            issue.requestedQty().subtract(issue.availableQty()),
+                            issue.requestedQty().subtract(issue.availableQty())
+                                    .multiply(new BigDecimal("100"))
+                                    .divide(issue.availableQty(), 4, ROUNDING),
+                            null,
+                            null
+                    )
+            );
             case CAPACITY_EXCEEDED -> new CreateMatchExceptionCommand(
                     invoice.id(),
                     line.id(),
@@ -636,6 +726,28 @@ public class MatchRunService {
                     )
             );
         };
+    }
+
+    private static CreateMatchExceptionCommand buildExhaustedPoCommand(
+            UUID invoiceId, LineIssue issue, PoLineCandidateInfo exhausted
+    ) {
+        String msg = String.format(
+                "Dòng %d (%s) cần %s nhưng PO %s đã dùng hết hạn mức",
+                issue.invoiceLine().lineNo(), issue.invoiceLine().itemCode(),
+                issue.requestedQty().toPlainString(), exhausted.poNumber()
+        );
+        return new CreateMatchExceptionCommand(
+                invoiceId,
+                issue.invoiceLine().id(),
+                exhausted.poLineId(),
+                null,
+                ExceptionType.CAPACITY_EXCEEDED,
+                msg,
+                buildCapacityDetails(
+                        exhausted.poId(), exhausted.poLineId(), issue.requestedQty(), null,
+                        exhausted.remainingCapacityQty(), exhausted.remainingCapacityAmount(), msg
+                )
+        );
     }
 
     private CreateMatchExceptionCommand buildReservationFailureCommand(

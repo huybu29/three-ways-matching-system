@@ -93,7 +93,7 @@ INSERT INTO po_line_capacity (
 )
 VALUES
     ('41000000-0000-0000-0000-000000000001', 100.0000,  0.0000,  0.0000, 100.0000, 10000000.0000,       0.0000,       0.0000, 10000000.0000, 1),
-    ('41000000-0000-0000-0000-000000000002', 100.0000, 40.0000, 25.0000,  80.0000, 20000000.0000, 8000000.0000, 5000000.0000, 16000000.0000, 2),
+    ('41000000-0000-0000-0000-000000000002', 100.0000,  0.0000,  0.0000,  80.0000, 20000000.0000,       0.0000,       0.0000, 16000000.0000, 1),
     ('41000000-0000-0000-0000-000000000003',  50.0000,  0.0000,  0.0000,  45.0000, 25000000.0000,       0.0000,       0.0000, 22500000.0000, 1),
     ('41000000-0000-0000-0000-000000000004',  12.0000,  0.0000,  0.0000,   0.0000, 24000000.0000,       0.0000,       0.0000,        0.0000, 0),
     ('41000000-0000-0000-0000-000000000005',  60.0000,  0.0000,  0.0000,  60.0000, 18000000.0000,       0.0000,       0.0000, 18000000.0000, 1),
@@ -147,5 +147,67 @@ VALUES
     ('61000000-0000-0000-0000-000000000004', '60000000-0000-0000-0000-000000000004', '41000000-0000-0000-0000-000000000003', 1, 'VALVE-HYD-100',   'Van thủy lực áp suất cao',       50.0000,  0.0000,  550000.0000, 0.1000, NOW(), NOW()),
     ('61000000-0000-0000-0000-000000000005', '60000000-0000-0000-0000-000000000005', '41000000-0000-0000-0000-000000000004', 1, 'SVC-CLOUD-PRO',   'Dịch vụ Cloud Server 6 tháng',    6.0000,  0.0000, 2000000.0000, 0.1000, NOW(), NOW())
 ON CONFLICT (id) DO NOTHING;
+
+-- 8. ĐỐI CHIẾU VÀ BÚT TOÁN CHO INV-002A (ĐÃ GHI SỔ) VÀ INV-002B (CHỜ DUYỆT)
+-- Bỏ qua nếu hai hóa đơn này đã được xử lý khác đi, hoặc PO-002 không còn đủ hạn mức.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM invoice WHERE id = '60000000-0000-0000-0000-000000000002' AND status = 'POSTED')
+       AND EXISTS (SELECT 1 FROM invoice WHERE id = '60000000-0000-0000-0000-000000000003' AND status = 'MATCHED')
+       AND NOT EXISTS (SELECT 1 FROM match WHERE invoice_id IN
+            ('60000000-0000-0000-0000-000000000002', '60000000-0000-0000-0000-000000000003'))
+       AND (SELECT COALESCE(SUM(matched_qty), 0) FROM match_line
+            WHERE po_line_id = '41000000-0000-0000-0000-000000000002'
+              AND allocation_state IN ('RESERVED', 'ALLOCATED')) <= 35 THEN
+
+        INSERT INTO match (id, invoice_id, status, source, allocation_state, overall_confidence,
+                           tolerance_policy_id, summary_reason, proposed_by, approved_by, approved_at, version)
+        VALUES
+            ('70000000-0000-0000-0000-000000000002', '60000000-0000-0000-0000-000000000002', 'APPROVED', 'AUTO', 'ALLOCATED', 1.0000,
+             '30000000-0000-0000-0000-000000000001', 'Khớp đủ 40 cảm biến (đợt 1)',
+             '10000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000003', NOW(), 2),
+            ('70000000-0000-0000-0000-000000000003', '60000000-0000-0000-0000-000000000003', 'PROPOSED', 'AUTO', 'RESERVED', 1.0000,
+             '30000000-0000-0000-0000-000000000001', 'Khớp đủ 25 cảm biến (đợt 2), chờ duyệt',
+             '10000000-0000-0000-0000-000000000002', NULL, NULL, 0);
+
+        INSERT INTO match_line (id, match_id, line_no, invoice_line_id, po_id, po_line_id, grn_line_id, match_type,
+                                matched_qty, invoice_unit_price, po_unit_price, matched_amount, reference_qty,
+                                qty_variance, qty_variance_pct, price_variance, price_variance_pct, amount_variance,
+                                within_tolerance, confidence_score, allocation_state)
+        SELECT v.id, v.match_id, 1, v.invoice_line_id,
+               '40000000-0000-0000-0000-000000000002', '41000000-0000-0000-0000-000000000002',
+               '51000000-0000-0000-0000-000000000002', 'THREE_WAY',
+               v.qty, 200000, 200000, v.qty * 200000, v.qty, 0, 0, 0, 0, 0, TRUE, 1.0000, v.state
+        FROM (VALUES
+            ('71000000-0000-0000-0000-000000000002'::uuid, '70000000-0000-0000-0000-000000000002'::uuid,
+             '61000000-0000-0000-0000-000000000002'::uuid, 40.0000, 'ALLOCATED'),
+            ('71000000-0000-0000-0000-000000000003'::uuid, '70000000-0000-0000-0000-000000000003'::uuid,
+             '61000000-0000-0000-0000-000000000003'::uuid, 25.0000, 'RESERVED')
+        ) AS v(id, match_id, invoice_line_id, qty, state);
+
+        -- Dòng đối chiếu không thêm được vào đối chiếu đã POSTED nên chuyển trạng thái sau cùng
+        UPDATE match SET status = 'POSTED', posted_by = '10000000-0000-0000-0000-000000000004', posted_at = NOW()
+        WHERE id = '70000000-0000-0000-0000-000000000002';
+
+        INSERT INTO journal_entry (id, entry_number, match_id, invoice_id, supplier_id, posting_date, currency,
+                                   total_amount, vat_amount, posted_by, description)
+        VALUES ('80000000-0000-0000-0000-000000000002', 'JE-DEMO-2026-002', '70000000-0000-0000-0000-000000000002',
+                '60000000-0000-0000-0000-000000000002', '20000000-0000-0000-0000-000000000001', '2026-11-14', 'VND',
+                8800000.0000, 800000.0000, '10000000-0000-0000-0000-000000000004', 'Bút toán demo cho hóa đơn 1C26TAA-0000002');
+
+        UPDATE purchase_order SET status = 'PARTIALLY_INVOICED', version = version + 1, updated_at = NOW()
+        WHERE id = '40000000-0000-0000-0000-000000000002' AND status = 'OPEN';
+    END IF;
+
+    -- Bản seed cũ ghi hạn mức của PO-002 mà không có dòng đối chiếu; tính lại đúng bằng tổng dòng đối chiếu
+    UPDATE po_line_capacity c
+    SET allocated_qty = s.a, reserved_qty = s.r, allocated_amount = s.a * 200000, reserved_amount = s.r * 200000,
+        version = c.version + 1
+    FROM (SELECT COALESCE(SUM(matched_qty) FILTER (WHERE allocation_state = 'ALLOCATED'), 0) AS a,
+                 COALESCE(SUM(matched_qty) FILTER (WHERE allocation_state = 'RESERVED'), 0) AS r
+          FROM match_line WHERE po_line_id = '41000000-0000-0000-0000-000000000002') s
+    WHERE c.po_line_id = '41000000-0000-0000-0000-000000000002'
+      AND (c.allocated_qty <> s.a OR c.reserved_qty <> s.r);
+END $$;
 
 COMMIT;

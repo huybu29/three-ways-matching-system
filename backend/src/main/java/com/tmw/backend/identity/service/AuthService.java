@@ -28,18 +28,18 @@ public class AuthService {
         AppUser user = appUserRepository.findByUsername(request.username())
                 .orElseThrow(() -> new BadCredentialsException("Invalid username or password"));
 
-        if (user.getStatus() == UserStatus.DISABLED) {
-            throw new DisabledException("User account is disabled");
-        }
-
         if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             throw new BadCredentialsException("Invalid username or password");
+        }
+
+        if (user.getStatus() == UserStatus.DISABLED) {
+            throw new DisabledException("User account is disabled");
         }
 
         String token = jwtTokenProvider.generateToken(user);
         return new LoginResponse(
                 token,
-                "Bearer",
+                null,
                 jwtTokenProvider.getExpirationSeconds(),
                 UserProfileResponse.fromEntity(user)
         );

@@ -43,10 +43,10 @@ public class TolerancePolicyController {
     @GetMapping("/{policyId}")
     @PreAuthorize("hasAnyRole('ADMIN', 'MATCHER', 'APPROVER', 'POSTER', 'AUDITOR')")
     public ResponseEntity<TolerancePolicyResponse> getById(@PathVariable UUID policyId) {
-        TolerancePolicy policy = service.getById(policyId);
+        TolerancePolicyResponse policy = service.getDtoById(policyId);
         return ResponseEntity.ok()
-                .eTag("\"" + policy.getVersion() + "\"")
-                .body(TolerancePolicyResponse.from(policy));
+                .eTag("\"" + policy.version() + "\"")
+                .body(policy);
     }
 
     @PostMapping

@@ -1,5 +1,6 @@
 package com.tmw.backend.invoice.service;
 
+import com.tmw.backend.invoice.dto.InvoiceResponse;
 import java.sql.SQLException;
 import java.util.Collections;
 import java.util.Comparator;
@@ -17,7 +18,8 @@ import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.tmw.backend.audit.api.Audited;
+import com.tmw.backend.audit.api.AuditLogPublisher;
+import com.tmw.backend.audit.api.AuditSnapshotProvider;
 import com.tmw.backend.common.error.BusinessException;
 import com.tmw.backend.common.error.ErrorCode;
 import com.tmw.backend.invoice.api.InvoiceLifecycleApi;
@@ -39,6 +41,8 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
 
     private final InvoiceRepository invoiceRepository;
     private final InvoiceStateMachine stateMachine;
+    private final AuditLogPublisher auditLogPublisher;
+    private final AuditSnapshotProvider auditSnapshotProvider;
 
     @Override
     @Transactional
@@ -57,18 +61,17 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
     @Transactional
     public InvoiceLifecycleSnapshot startMatching(UUID invoiceId) {
         Invoice invoice = lockInvoiceOrThrow(invoiceId);
-        if (invoice.getStatus() != InvoiceStatus.RECEIVED) {
+        // EXCEPTION được chạy lại sau khi đã xử lý ngoại lệ; đối chiếu đang hoạt động (nếu có) do MatchRunService chặn
+        if (invoice.getStatus() != InvoiceStatus.RECEIVED && invoice.getStatus() != InvoiceStatus.EXCEPTION) {
             throw new BusinessException(
                     ErrorCode.INVALID_STATE_TRANSITION,
                     String.format(
-                            "Không thể bắt đầu đối chiếu hóa đơn ở trạng thái %s (yêu cầu RECEIVED)",
+                            "Không thể bắt đầu đối chiếu hóa đơn ở trạng thái %s (yêu cầu RECEIVED hoặc EXCEPTION)",
                             invoice.getStatus()
                     )
             );
         }
-        stateMachine.markMatching(invoice);
-        Invoice saved = invoiceRepository.saveAndFlush(invoice);
-        return toSnapshot(saved);
+        return applyAudited(invoice, "START_MATCHING", stateMachine::markMatching);
     }
 
     @Override
@@ -84,13 +87,9 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
                     )
             );
         }
-        if (hasExceptions) {
-            stateMachine.markException(invoice, exceptionReason);
-        } else {
-            stateMachine.markMatched(invoice);
-        }
-        Invoice saved = invoiceRepository.saveAndFlush(invoice);
-        return toSnapshot(saved);
+        return hasExceptions
+                ? applyAudited(invoice, "MARK_EXCEPTION", inv -> stateMachine.markException(inv, exceptionReason))
+                : applyAudited(invoice, "MARK_MATCHED", stateMachine::markMatched);
     }
 
     @Override
@@ -163,7 +162,7 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
         }
         Invoice invoice = invoiceRepository.findWithLinesById(invoiceId)
                 .orElseThrow(() -> new BusinessException(
-                        ErrorCode.RESOURCE_NOT_FOUND,
+                        ErrorCode.NOT_FOUND,
                         "Không tìm thấy hóa đơn: " + invoiceId
                 ));
         return toLineSnapshots(invoice);
@@ -172,45 +171,43 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
     @Override
     @Transactional
     public InvoiceLifecycleSnapshot markMatching(UUID invoiceId) {
-        return executeTransition(invoiceId, stateMachine::markMatching);
+        return executeTransition(invoiceId, "START_MATCHING", stateMachine::markMatching);
     }
 
     @Override
     @Transactional
     public InvoiceLifecycleSnapshot markMatched(UUID invoiceId) {
-        return executeTransition(invoiceId, stateMachine::markMatched);
+        return executeTransition(invoiceId, "MARK_MATCHED", stateMachine::markMatched);
     }
 
     @Override
     @Transactional
     public InvoiceLifecycleSnapshot markException(UUID invoiceId, String reason) {
-        return executeTransition(invoiceId, invoice -> stateMachine.markException(invoice, reason));
+        return executeTransition(invoiceId, "MARK_EXCEPTION", invoice -> stateMachine.markException(invoice, reason));
     }
 
     @Override
     @Transactional
     public InvoiceLifecycleSnapshot markApproved(UUID invoiceId, UUID approverId, String reason) {
-        return executeTransition(invoiceId, invoice -> stateMachine.markApproved(invoice, approverId, reason));
+        return executeTransition(invoiceId, "APPROVE", invoice -> stateMachine.markApproved(invoice, approverId, reason));
     }
 
     @Override
     @Transactional
     public InvoiceLifecycleSnapshot markPosted(UUID invoiceId, UUID posterId) {
-        return executeTransition(invoiceId, invoice -> stateMachine.markPosted(invoice, posterId));
+        return executeTransition(invoiceId, "POST", invoice -> stateMachine.markPosted(invoice, posterId));
     }
 
     @Override
     @Transactional
-    @Audited(entityType = "INVOICE", action = "REJECT_DUPLICATE", entityId = "#invoiceId")
     public InvoiceLifecycleSnapshot markRejected(UUID invoiceId, String reason) {
-        return executeTransition(invoiceId, invoice -> stateMachine.markRejected(invoice, reason));
+        return executeTransition(invoiceId, "REJECT", invoice -> stateMachine.markRejected(invoice, reason));
     }
 
     @Override
     @Transactional
-    @Audited(entityType = "INVOICE", action = "VOID", entityId = "#invoiceId")
     public InvoiceLifecycleSnapshot markVoid(UUID invoiceId, String reason) {
-        return executeTransition(invoiceId, invoice -> stateMachine.markVoid(invoice, reason));
+        return executeTransition(invoiceId, "VOID", invoice -> stateMachine.markVoid(invoice, reason));
     }
 
     @Override
@@ -220,15 +217,29 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
         // Nạp danh sách dòng sau khi đã khóa bản ghi Invoice để tránh lỗi LEFT JOIN ... FOR UPDATE trên PostgreSQL
         invoice.getLines().size();
 
-        stateMachine.resetToReceived(invoice);
-        Invoice saved = invoiceRepository.saveAndFlush(invoice);
-        return toSnapshot(saved);
+        return applyAudited(invoice, "RESET_TO_RECEIVED", stateMachine::resetToReceived);
     }
 
-    private InvoiceLifecycleSnapshot executeTransition(UUID invoiceId, UnaryOperator<Invoice> transitionAction) {
-        Invoice invoice = lockInvoiceOrThrow(invoiceId);
+    private InvoiceLifecycleSnapshot executeTransition(
+            UUID invoiceId, String auditAction, UnaryOperator<Invoice> transitionAction
+    ) {
+        return applyAudited(lockInvoiceOrThrow(invoiceId), auditAction, transitionAction);
+    }
+
+    /** Điểm duy nhất đổi trạng thái hóa đơn trong lớp này, để không lần đổi nào thiếu audit trước/sau. */
+    private InvoiceLifecycleSnapshot applyAudited(
+            Invoice invoice, String auditAction, UnaryOperator<Invoice> transitionAction
+    ) {
+        Map<String, Object> before = auditSnapshotProvider.toSnapshotMap(InvoiceResponse.summaryFrom(invoice));
         transitionAction.apply(invoice);
         Invoice saved = invoiceRepository.saveAndFlush(invoice);
+        auditLogPublisher.publish(
+                "INVOICE",
+                auditAction,
+                saved.getId(),
+                before,
+                auditSnapshotProvider.toSnapshotMap(InvoiceResponse.summaryFrom(saved))
+        );
         return toSnapshot(saved);
     }
 
@@ -239,7 +250,7 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
         try {
             return invoiceRepository.findByIdForUpdateNoWait(invoiceId)
                     .orElseThrow(() -> new BusinessException(
-                            ErrorCode.RESOURCE_NOT_FOUND,
+                            ErrorCode.NOT_FOUND,
                             "Không tìm thấy hóa đơn: " + invoiceId
                     ));
         } catch (PessimisticLockingFailureException | LockTimeoutException | PessimisticLockException ex) {
@@ -281,12 +292,13 @@ public class InvoiceLifecycleServiceImpl implements InvoiceLifecycleApi {
             );
         }
         // Chuyển MATCHING -> RECEIVED mà KHÔNG xóa matched_qty đã cam kết trước đó
-        stateMachine.transition(invoice, InvoiceStatus.RECEIVED, null);
-        if (reason != null && !reason.isBlank()) {
-            invoice.setStatusReason(reason.trim());
-        }
-        Invoice saved = invoiceRepository.saveAndFlush(invoice);
-        return toSnapshot(saved);
+        return applyAudited(invoice, "ABORT_MATCHING", inv -> {
+            stateMachine.transition(inv, InvoiceStatus.RECEIVED, null);
+            if (reason != null && !reason.isBlank()) {
+                inv.setStatusReason(reason.trim());
+            }
+            return inv;
+        });
     }
     private static void validateAllocations(List<InvoiceLineAllocationRequest> allocations) {
         if (allocations == null || allocations.isEmpty()) {

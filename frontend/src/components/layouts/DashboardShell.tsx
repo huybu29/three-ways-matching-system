@@ -1,139 +1,142 @@
 'use client';
 
+import { ReactNode, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import {
-  AlertTriangle,
-  Building2,
-  CheckCircle2,
-  FileCheck2,
-  FileSpreadsheet,
-  GitCompareArrows,
-  LogOut,
-  PackageCheck,
-  Scale,
-  UserCheck,
-} from 'lucide-react';
+import { Menu, X } from 'lucide-react';
 import { useAuth } from '@/lib/auth/AuthContext';
 import { UserRole } from '@/lib/api/types';
+import { roleNames } from '@/lib/labels';
+import { NoticeProvider } from '@/components/ui/Notice';
+import { BrandMark } from './BrandMark';
 
 interface NavItem {
   href: string;
   label: string;
-  icon: typeof Building2;
   roles?: UserRole[];
-  badge?: string;
 }
 
-const NAV_ITEMS: NavItem[] = [
-  { href: '/suppliers', label: 'Nhà cung cấp', icon: Building2 },
-  { href: '/policies', label: 'Chính sách dung sai', icon: Scale },
+const NAV_GROUPS: Array<{ title?: string; items: NavItem[] }> = [
+  { items: [{ href: '/tasks', label: 'Việc cần làm' }] },
   {
-    href: '/purchase-orders',
-    label: 'Đơn đặt hàng (PO)',
-    icon: FileSpreadsheet,
-    roles: ['ADMIN',  'MATCHER', 'APPROVER'],
+    title: 'Chứng từ',
+    items: [
+      { href: '/purchase-orders', label: 'Đơn đặt hàng', roles: ['ADMIN', 'MATCHER', 'APPROVER'] },
+      { href: '/goods-receipts', label: 'Phiếu nhập kho', roles: ['ADMIN', 'MATCHER'] },
+      { href: '/invoices', label: 'Hóa đơn', roles: ['ADMIN', 'MATCHER', 'APPROVER'] },
+    ],
   },
   {
-    href: '/goods-receipts',
-    label: 'Phiếu nhập kho (GRN)',
-    icon: PackageCheck,
-    roles: ['ADMIN',  'MATCHER'],
+    title: 'Xử lý',
+    items: [
+      { href: '/matching', label: 'Đối chiếu' },
+      { href: '/exceptions', label: 'Ngoại lệ', roles: ['ADMIN', 'MATCHER', 'APPROVER', 'AUDITOR'] },
+      { href: '/approvals', label: 'Duyệt và ghi sổ', roles: ['ADMIN', 'APPROVER', 'POSTER', 'AUDITOR'] },
+    ],
   },
   {
-    href: '/invoices',
-    label: 'Hóa đơn GTGT',
-    icon: FileCheck2,
-    roles: ['ADMIN',  'MATCHER', 'APPROVER'],
+    title: 'Danh mục',
+    items: [
+      { href: '/suppliers', label: 'Nhà cung cấp' },
+      { href: '/policies', label: 'Chính sách dung sai' },
+    ],
   },
   {
-    href: '/matching',
-    label: 'Matching Workspace',
-    icon: GitCompareArrows,
-    roles: ['ADMIN', 'MATCHER', 'APPROVER', 'POSTER', 'AUDITOR'],
-  },
-  {
-    href: '/approvals',
-    label: 'Phê duyệt & Hạch toán',
-    icon: CheckCircle2,
-    roles: ['ADMIN', 'APPROVER', 'POSTER', 'AUDITOR','MATCHER'],
-  },
-  {
-    href: '/exceptions',
-    label: 'Hàng đợi ngoại lệ',
-    icon: AlertTriangle,
-    roles: ['ADMIN', 'MATCHER', 'APPROVER', 'AUDITOR'],
+    title: 'Kiểm soát',
+    items: [
+      { href: '/reports/vat-input', label: 'Thuế GTGT đầu vào', roles: ['ADMIN', 'AUDITOR', 'POSTER'] },
+      { href: '/audit-logs', label: 'Nhật ký kiểm toán', roles: ['ADMIN', 'AUDITOR'] },
+    ],
   },
 ];
 
-export function DashboardShell({ children }: { children: React.ReactNode }) {
+export function DashboardShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { user, logout, hasAnyRole } = useAuth();
+  const [menuOpenAt, setMenuOpenAt] = useState<string | null>(null);
+  const menuOpen = menuOpenAt === pathname;
+
+  const groups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => hasAnyRole(item.roles)),
+  })).filter((group) => group.items.length > 0);
 
   return (
-    <div className="flex min-h-screen bg-slate-950 text-slate-100">
-      <aside className="flex w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-900/60">
-        <div className="border-b border-slate-800 px-5 py-4">
-          <div className="text-xs font-semibold uppercase tracking-wider text-indigo-400">
-            Three-Way Matching
-          </div>
-          <div className="mt-0.5 text-sm font-semibold text-white">
-            Đối chiếu chứng từ 3 chiều
-          </div>
+    <div className="min-h-screen lg:grid lg:grid-cols-[13.5rem_minmax(0,1fr)]">
+      <a
+        href="#noi-dung"
+        className="btn btn-primary fixed left-3 top-3 z-50 -translate-y-20 focus:translate-y-0"
+      >
+        Bỏ qua menu
+      </a>
+
+      <div className="no-print border-b border-rule bg-desk lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:border-b-0 lg:border-r">
+        <header className="flex items-center justify-between gap-3 px-4 py-3 lg:px-5 lg:pb-3 lg:pt-6">
+          <Link href="/tasks" className="flex items-center gap-2.5 text-ink no-underline hover:text-ink">
+            <BrandMark size={30} />
+            <span className="whitespace-nowrap font-bold leading-tight [font-stretch:88%]">Đối chiếu ba chiều</span>
+          </Link>
+          <button
+            type="button"
+            className="btn btn-small lg:hidden"
+            aria-expanded={menuOpen}
+            aria-controls="menu-chinh"
+            onClick={() => setMenuOpenAt(menuOpen ? null : pathname)}
+          >
+            {menuOpen ? <X size={18} aria-hidden /> : <Menu size={18} aria-hidden />}
+            Menu
+          </button>
+        </header>
+
+        <div
+          id="menu-chinh"
+          className={`${menuOpen ? 'block' : 'hidden'} min-h-0 flex-1 pb-3 lg:flex lg:flex-col lg:pb-0`}
+        >
+          <nav aria-label="Menu chính" className="min-h-0 flex-1 overflow-y-auto pb-4 lg:pt-2">
+            {groups.map((group) => (
+              <div key={group.title ?? group.items[0].href} className="mt-4 first:mt-0">
+                {group.title && <p className="px-5 pb-1 text-sm text-ink-soft">{group.title}</p>}
+                <ul>
+                  {group.items.map((item) => {
+                    const current = pathname === item.href || pathname.startsWith(`${item.href}/`);
+                    return (
+                      <li key={item.href}>
+                        <Link
+                          href={item.href}
+                          aria-current={current ? 'page' : undefined}
+                          className={`block border-l-3 py-1.5 pl-[17px] pr-3 no-underline -outline-offset-2 ${
+                            current
+                              ? 'border-pen bg-paper font-semibold text-ink'
+                              : 'border-transparent text-ink hover:bg-paper hover:text-ink'
+                          }`}
+                        >
+                          {item.label}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            ))}
+          </nav>
+
+          {user && (
+            <section aria-label="Tài khoản" className="border-t border-rule px-5 py-4">
+              <p className="font-semibold">{user.username}</p>
+              <p className="text-sm text-ink-soft">{roleNames(user.roles)}</p>
+              <button type="button" onClick={logout} className="btn btn-row mt-1.5">
+                Đăng xuất
+              </button>
+            </section>
+          )}
         </div>
+      </div>
 
-        <nav className="flex-1 space-y-1 p-3">
-          {NAV_ITEMS.filter((item) => hasAnyRole(item.roles)).map((item) => {
-            const Icon = item.icon;
-            const active = pathname === item.href || pathname.startsWith(`${item.href}/`);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex items-center justify-between rounded-lg px-3 py-2.5 text-sm font-medium transition ${
-                  active
-                    ? 'bg-indigo-600/20 text-indigo-300 ring-1 ring-inset ring-indigo-500/40'
-                    : 'text-slate-400 hover:bg-slate-800/70 hover:text-slate-100'
-                }`}
-              >
-                <span className="flex items-center gap-2.5">
-                  <Icon className="h-4 w-4" />
-                  {item.label}
-                </span>
-                {item.badge && (
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-400">
-                    {item.badge}
-                  </span>
-                )}
-              </Link>
-            );
-          })}
-        </nav>
-
-        {user && (
-          <div className="border-t border-slate-800 p-4">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300">
-                <UserCheck className="h-4 w-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-sm font-medium text-white">{user.username}</div>
-                <div className="truncate text-xs text-slate-400">{user.roles.join(', ')}</div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={logout}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800/70 px-3 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              Đăng xuất
-            </button>
-          </div>
-        )}
-      </aside>
-
-      <main className="flex-1 overflow-x-auto p-6 lg:p-8">{children}</main>
+      <main id="noi-dung" tabIndex={-1} className="min-w-0 px-4 py-6 outline-none sm:px-6 lg:px-9 lg:py-7">
+        <div className="mx-auto max-w-[84rem]">
+          <NoticeProvider>{children}</NoticeProvider>
+        </div>
+      </main>
     </div>
   );
 }

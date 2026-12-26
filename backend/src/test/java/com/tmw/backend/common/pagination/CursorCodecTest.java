@@ -55,19 +55,12 @@ class CursorCodecTest {
 
     @Test
     void shouldNormalizeLimitProperly() {
-        assertThat(cursorCodec.normalizeLimit(null)).isEqualTo(CursorCodec.DEFAULT_LIMIT);
-        assertThat(cursorCodec.normalizeLimit(1)).isEqualTo(1);
-        assertThat(cursorCodec.normalizeLimit(200)).isEqualTo(200);
-
-        assertThatThrownBy(() -> cursorCodec.normalizeLimit(0))
-                .isInstanceOf(BusinessException.class)
-                .extracting(ex -> ((BusinessException) ex).getErrorCode())
-                .isEqualTo(ErrorCode.VALIDATION_ERROR);
-
-        assertThatThrownBy(() -> cursorCodec.normalizeLimit(201))
-                .isInstanceOf(BusinessException.class)
-                .extracting(ex -> ((BusinessException) ex).getErrorCode())
-                .isEqualTo(ErrorCode.VALIDATION_ERROR);
+        assertThat(CursorCodec.normalizeLimit(null)).isEqualTo(CursorCodec.DEFAULT_LIMIT);
+        assertThat(CursorCodec.normalizeLimit(1)).isEqualTo(1);
+        assertThat(CursorCodec.normalizeLimit(CursorCodec.MAX_LIMIT)).isEqualTo(CursorCodec.MAX_LIMIT);
+        assertThat(CursorCodec.normalizeLimit(0)).isEqualTo(CursorCodec.DEFAULT_LIMIT);
+        assertThat(CursorCodec.normalizeLimit(-5)).isEqualTo(CursorCodec.DEFAULT_LIMIT);
+        assertThat(CursorCodec.normalizeLimit(201)).isEqualTo(CursorCodec.MAX_LIMIT);
     }
 
     @Test

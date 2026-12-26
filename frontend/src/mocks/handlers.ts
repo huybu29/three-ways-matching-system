@@ -23,7 +23,7 @@ interface MockPolicy {
   amount_tolerance_abs: string;
   require_grn: boolean;
   is_default: boolean;
-  active: boolean;
+  is_active: boolean;
   version: number;
   created_at: string;
 }
@@ -80,18 +80,18 @@ const policies: MockPolicy[] = [
     amount_tolerance_abs: '10000.0000',
     require_grn: true,
     is_default: true,
-    active: true,
+    is_active: true,
     version: 0,
     created_at: '2026-11-01T07:00:00Z',
   },
 ];
 
 const ROLE_BY_USERNAME: Record<string, UserRole[]> = {
-  admin: ['ADMIN', 'BUYER', 'ACCOUNTANT', 'APPROVER', 'MATCHER'],
-  buyer: ['BUYER'],
-  accountant: ['ACCOUNTANT'],
-  approver: ['APPROVER'],
+  admin: ['ADMIN'],
   matcher: ['MATCHER'],
+  approver: ['APPROVER'],
+  poster: ['POSTER'],
+  auditor: ['AUDITOR'],
 };
 
 const mockPurchaseOrders = [
@@ -355,7 +355,7 @@ export const handlers = [
     const created: MockPolicy = {
       ...body,
       id: crypto.randomUUID(),
-      active: body.active ?? true,
+      is_active: body.is_active ?? true,
       require_grn: body.require_grn ?? true,
       is_default: Boolean(body.is_default),
       version: 0,

@@ -74,20 +74,19 @@ public class SecurityConfig {
             .requestMatchers(HttpMethod.PUT, "/api/suppliers/*").hasRole("ADMIN")
             .requestMatchers(HttpMethod.PATCH, "/api/suppliers/*").hasRole("ADMIN")
 
-            // Purchase Orders
-            .requestMatchers(HttpMethod.POST, "/api/purchase-orders").hasAnyRole("ADMIN", "BUYER", "MATCHER")
-            .requestMatchers(HttpMethod.POST, "/api/goods-receipts").hasAnyRole("ADMIN", "BUYER", "MATCHER")
-            // Goods Receipts — chưa có trong đoạn bạn dán, kiểm tra dòng x-roles rồi điền vào đây trước khi chạy test
+            // Purchase Orders & Goods Receipts
+            .requestMatchers(HttpMethod.POST, "/api/purchase-orders").hasAnyRole("ADMIN", "MATCHER")
+            .requestMatchers(HttpMethod.POST, "/api/goods-receipts").hasAnyRole("ADMIN", "MATCHER")
 
             // Invoices & Matching
-            .requestMatchers(HttpMethod.POST, "/api/invoices").hasAnyRole("ADMIN", "ACCOUNTANT", "MATCHER")
-            .requestMatchers(HttpMethod.POST, "/api/invoices/*/void").hasAnyRole("ADMIN", "ACCOUNTANT", "APPROVER")
+            .requestMatchers(HttpMethod.POST, "/api/invoices").hasAnyRole("ADMIN", "MATCHER")
+            .requestMatchers(HttpMethod.POST, "/api/invoices/*/void").hasAnyRole("ADMIN", "APPROVER")
             .requestMatchers(HttpMethod.POST, "/api/invoices/*/match-runs").hasRole("MATCHER")
             .requestMatchers(HttpMethod.POST, "/api/matches").hasRole("MATCHER")
             .requestMatchers(HttpMethod.POST, "/api/matches/*/cancel").hasAnyRole("MATCHER", "APPROVER")
             .requestMatchers(HttpMethod.POST, "/api/matches/*/approve").hasRole("APPROVER")
             .requestMatchers(HttpMethod.POST, "/api/matches/*/reject").hasRole("APPROVER")
-            .requestMatchers(HttpMethod.POST, "/api/matches/*/post").hasAnyRole("POSTER", "ACCOUNTANT")
+            .requestMatchers(HttpMethod.POST, "/api/matches/*/post").hasRole("POSTER")
 
             // Exceptions
             .requestMatchers(HttpMethod.POST, "/api/exceptions/*/resolve").hasAnyRole("MATCHER", "APPROVER")
@@ -98,7 +97,7 @@ public class SecurityConfig {
 
             // Audit Logs & Reports
             .requestMatchers(HttpMethod.GET, "/api/audit-logs").hasAnyRole("AUDITOR", "ADMIN")
-            .requestMatchers(HttpMethod.GET, "/api/reports/vat-input").hasAnyRole("AUDITOR", "ADMIN", "POSTER", "ACCOUNTANT")
+            .requestMatchers(HttpMethod.GET, "/api/reports/vat-input").hasAnyRole("AUDITOR", "ADMIN", "POSTER")
 
             .anyRequest().authenticated()
         )

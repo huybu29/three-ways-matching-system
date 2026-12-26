@@ -32,7 +32,8 @@ class ModuleBoundaryTest {
             "approval",
             "posting",
             "matchexception",
-            "audit"
+            "audit",
+            "report"
     );
 
     private static JavaClasses importedClasses;

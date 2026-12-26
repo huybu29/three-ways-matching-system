@@ -534,6 +534,8 @@ public class DemoSeedBatch4 implements ApplicationRunner {
     ) {
         UUID matchId = UUID.randomUUID();
         UUID matchLineId = UUID.randomUUID();
+        // DB không cho thêm dòng vào đối chiếu đã POSTED, nên tạo ở APPROVED rồi mới chuyển POSTED như luồng thật
+        boolean posted = "POSTED".equals(status);
 
         jdbcTemplate.update("""
                 INSERT INTO match (
@@ -543,9 +545,9 @@ public class DemoSeedBatch4 implements ApplicationRunner {
                     version, created_at, updated_at
                 ) VALUES (?, ?, ?, 'AUTO', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
                 """,
-                matchId, inv.invoiceId(), status, allocationState,
+                matchId, inv.invoiceId(), posted ? "APPROVED" : status, allocationState,
                 overallConfidence, hasVarianceException, summaryReason,
-                proposedBy, approvedBy, approvedAt, postedBy, postedAt, version
+                proposedBy, approvedBy, approvedAt, posted ? null : postedBy, posted ? null : postedAt, version
         );
 
         jdbcTemplate.update("""
@@ -564,6 +566,13 @@ public class DemoSeedBatch4 implements ApplicationRunner {
                 priceVariance, priceVariancePct, amountVariance,
                 withinTolerance, overallConfidence, allocationState
         );
+
+        if (posted) {
+            jdbcTemplate.update(
+                    "UPDATE match SET status = 'POSTED', posted_by = ?, posted_at = ? WHERE id = ?",
+                    postedBy, postedAt, matchId
+            );
+        }
 
         return matchId;
     }

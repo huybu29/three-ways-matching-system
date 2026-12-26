@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 
@@ -57,6 +58,28 @@ class AuditLogImmutabilityIntegrationTest extends PostgresContainerBase {
                 .isInstanceOf(BusinessException.class);
 
         assertThat(countAuditLogs()).isEqualTo(beforeCount);
+    }
+
+    @Test
+    void shouldRejectUpdateDeleteAndTruncateOnAuditLogsAtDbLevel() {
+        UUID entityId = UUID.randomUUID();
+        jdbcTemplate.update(
+                "INSERT INTO audit_logs (action, entity_type, entity_id) VALUES (?, ?, ?)",
+                "TEST_IMMUTABLE", "AUDIT_CHECK", entityId
+        );
+
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "UPDATE audit_logs SET action = 'TAMPERED' WHERE entity_id = ?",
+                entityId
+        )).isInstanceOf(DataAccessException.class);
+
+        assertThatThrownBy(() -> jdbcTemplate.update(
+                "DELETE FROM audit_logs WHERE entity_id = ?",
+                entityId
+        )).isInstanceOf(DataAccessException.class);
+
+        assertThatThrownBy(() -> jdbcTemplate.execute("TRUNCATE TABLE audit_logs"))
+                .isInstanceOf(DataAccessException.class);
     }
 
     private long countAuditLogs() {

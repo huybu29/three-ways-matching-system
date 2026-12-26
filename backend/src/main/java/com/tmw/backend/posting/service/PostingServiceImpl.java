@@ -94,6 +94,9 @@ public class PostingServiceImpl implements PostingService {
                         "Không tìm thấy hóa đơn: " + current.invoiceId()
                 ));
 
+        // Bút toán lấy invoice.total(), nên không được hạch toán khi hóa đơn còn dòng chưa ghép đủ
+        invoiceApi.assertFullyMatched(current.invoiceId());
+
         // 1. Chuyển RESERVED -> ALLOCATED (kích hoạt PoStatusUpdater cập nhật purchase_order.status)
         capacityAllocationService.commitAllocation(current.id());
         // Flush PoStatusUpdater trước khi clear cache để markPosted đọc match_line = ALLOCATED mới nhất

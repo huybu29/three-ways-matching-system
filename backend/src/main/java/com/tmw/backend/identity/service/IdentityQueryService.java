@@ -11,7 +11,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collection;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -42,5 +46,21 @@ public class IdentityQueryService implements IdentityQueryApi {
     public AppUser getSystemUser() {
         return appUserRepository.findByUsername(IdentityDataSeeder.SYSTEM_USERNAME)
                 .orElseThrow(() -> new IllegalStateException("Tài khoản hệ thống 'system' chưa được khởi tạo trong database"));
+    }
+
+    @Override
+    public Map<UUID, String> findUsernames(Collection<UUID> userIds) {
+        if (userIds.isEmpty()) {
+            return Map.of();
+        }
+        return appUserRepository.findUsernames(userIds).stream()
+                .collect(Collectors.toMap(
+                        AppUserRepository.UsernameView::getId,
+                        AppUserRepository.UsernameView::getUsername));
+    }
+
+    @Override
+    public Optional<UUID> findUserIdByUsername(String username) {
+        return appUserRepository.findByUsername(username.trim()).map(AppUser::getId);
     }
 }

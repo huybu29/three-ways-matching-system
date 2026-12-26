@@ -6,23 +6,28 @@ info:
     API đối chiếu ba chứng từ (PO - GRN - Hóa đơn) cho kế toán phải trả.
 
     ## Nguyên tắc thiết kế
-    1. **Tách quyền đối chiếu và hạch toán**: matcher tạo đề xuất, approver duyệt, poster/accountant ghi sổ.
+    1. **Tách quyền đối chiếu và hạch toán**: matcher tạo đề xuất, approver duyệt, poster ghi sổ.
        Một người không được đảm nhiệm hai bước liên tiếp trên cùng một match (lỗi `SOD_VIOLATION`).
     2. **Kiểm soát hạn mức phân bổ (allocation capacity) khi cập nhật đồng thời**:
        - Khi tạo match, hệ thống *giữ chỗ* (reserve) số lượng/số tiền trên dòng PO trong một transaction
          với khóa dòng (`SELECT ... FOR UPDATE`). Vượt hạn mức trả `409 ALLOCATION_CAPACITY_EXCEEDED`.
        - Khi post, giữ chỗ chuyển thành *đã phân bổ* (allocated). Khi reject/cancel, giữ chỗ được hoàn lại.
        - Mọi thao tác ghi dùng `If-Match` (ETag = version) và `Idempotency-Key`.
-    3. **Số tiền** là chuỗi thập phân kèm mã tiền tệ để tránh sai số dấu phẩy động.
+    3. **Số tiền, số lượng** là số thập phân chính xác (server dùng `BigDecimal`/`NUMERIC`, tối đa 4 chữ số lẻ).
+       Request nhận cả số JSON lẫn chuỗi thập phân; response trả số JSON, riêng chính sách dung sai trả chuỗi.
+       Client không dùng số thực dấu phẩy động để cộng trừ tiền.
     4. **Lỗi** theo RFC 7807 (`application/problem+json`).
     5. **Audit log** bất biến, ghi tự động cho mọi thay đổi trạng thái.
+    6. **Tên trường**: chứng từ, danh mục, audit và báo cáo dùng `snake_case`; đối chiếu, ngoại lệ và hạn mức
+       (`Match*`, `MatchException`, `Capacity`) trả `camelCase`. Mọi request body đều dùng `snake_case`.
+    7. **Phân trang**: danh sách trả `{ data, meta }`; riêng `/exceptions` trả `{ items, nextCursor, hasNext }`.
 
     ## Vòng đời
     - Invoice: `RECEIVED -> MATCHING -> MATCHED | EXCEPTION -> APPROVED -> POSTED` (hoặc `REJECTED`, `VOID`)
     - Match: `PROPOSED -> APPROVED -> POSTED` (hoặc `REJECTED`, `CANCELLED`)
 
     ## Vai trò (RBAC)
-    `ADMIN`, `BUYER`, `MATCHER`, `APPROVER`, `POSTER`, `ACCOUNTANT`, `AUDITOR` (chỉ đọc).
+    `ADMIN`, `MATCHER`, `APPROVER`, `POSTER`, `AUDITOR` (chỉ đọc).
 
 servers:
   - url: http://localhost:8080/api
@@ -66,10 +71,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [access_token, expires_in]
+                required: [access_token, token_type, expires_in, user]
                 properties:
                   access_token: { type: string }
-                  expires_in: { type: integer, example: 3600 }
+                  token_type: { type: string, example: Bearer }
+                  expires_in: { type: integer, format: int64, example: 86400, description: Số giây token còn hiệu lực }
                   user: { $ref: '#/components/schemas/User' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
@@ -95,23 +101,19 @@ paths:
         - name: tax_code
           in: query
           schema: { type: string }
-        - name: q
-          in: query
-          schema: { type: string }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/PageMeta'
-                  - type: object
-                    required: [items]
-                    properties:
-                      items:
-                        type: array
-                        items: { $ref: '#/components/schemas/Supplier' }
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Supplier' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
     post:
       tags: [Master data]
       summary: Tạo nhà cung cấp
@@ -179,7 +181,7 @@ paths:
   /purchase-orders:
     get:
       tags: [Documents]
-      summary: Danh sách PO
+      summary: Danh sách PO, mới nhất trước
       parameters:
         - { $ref: '#/components/parameters/Limit' }
         - { $ref: '#/components/parameters/Cursor' }
@@ -189,24 +191,27 @@ paths:
         - name: status
           in: query
           schema: { type: string, enum: [OPEN, PARTIALLY_INVOICED, FULLY_INVOICED, CLOSED] }
+        - name: po_number
+          in: query
+          description: Tìm theo một phần số PO.
+          schema: { type: string }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/PageMeta'
-                  - type: object
-                    required: [items]
-                    properties:
-                      items:
-                        type: array
-                        items: { $ref: '#/components/schemas/PurchaseOrder' }
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/PurchaseOrder' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
     post:
       tags: [Documents]
       summary: Tạo hoặc import PO
-      x-roles: [ADMIN, BUYER, MATCHER]
+      x-roles: [ADMIN, MATCHER]
       parameters:
         - { $ref: '#/components/parameters/IdempotencyKey' }
       requestBody:
@@ -241,6 +246,28 @@ paths:
               schema: { $ref: '#/components/schemas/PurchaseOrder' }
         '404': { $ref: '#/components/responses/NotFound' }
 
+  /purchase-orders/{poId}/close:
+    post:
+      tags: [Documents]
+      summary: Đóng PO, không cho đối chiếu thêm
+      x-roles: [ADMIN, APPROVER]
+      parameters:
+        - { $ref: '#/components/parameters/PoId' }
+        - { $ref: '#/components/parameters/IfMatch' }
+        - { $ref: '#/components/parameters/IdempotencyKey' }
+      responses:
+        '200':
+          description: Đã đóng
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PurchaseOrder' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '412': { $ref: '#/components/responses/PreconditionFailed' }
+        '428': { $ref: '#/components/responses/PreconditionRequired' }
+
   /purchase-orders/{poId}/lines/{lineId}/capacity:
     get:
       tags: [Documents]
@@ -269,24 +296,27 @@ paths:
         - name: purchase_order_id
           in: query
           schema: { type: string, format: uuid }
+        - name: grn_number
+          in: query
+          description: Tìm theo một phần số phiếu.
+          schema: { type: string }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/PageMeta'
-                  - type: object
-                    required: [items]
-                    properties:
-                      items:
-                        type: array
-                        items: { $ref: '#/components/schemas/GoodsReceipt' }
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/GoodsReceipt' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
     post:
       tags: [Documents]
       summary: Tạo GRN
-      x-roles: [ADMIN, BUYER, MATCHER]
+      x-roles: [ADMIN, MATCHER]
       parameters:
         - { $ref: '#/components/parameters/IdempotencyKey' }
       requestBody:
@@ -303,10 +333,29 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/Validation' }
 
+  /goods-receipts/{grnId}:
+    get:
+      tags: [Documents]
+      summary: Chi tiết GRN
+      parameters:
+        - name: grnId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GoodsReceipt' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /invoices:
     get:
       tags: [Documents]
-      summary: Danh sách hóa đơn
+      summary: Danh sách hóa đơn, mới nhất trước
       parameters:
         - { $ref: '#/components/parameters/Limit' }
         - { $ref: '#/components/parameters/Cursor' }
@@ -328,18 +377,17 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/PageMeta'
-                  - type: object
-                    required: [items]
-                    properties:
-                      items:
-                        type: array
-                        items: { $ref: '#/components/schemas/Invoice' }
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Invoice' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
     post:
       tags: [Documents]
       summary: Nhập hóa đơn (tự kiểm tra trùng theo MST + ký hiệu + số hóa đơn)
-      x-roles: [ADMIN, ACCOUNTANT, MATCHER]
+      x-roles: [ADMIN, MATCHER]
       parameters:
         - { $ref: '#/components/parameters/IdempotencyKey' }
       requestBody:
@@ -382,7 +430,8 @@ paths:
     post:
       tags: [Documents]
       summary: Hủy hóa đơn (chưa post)
-      x-roles: [ADMIN, ACCOUNTANT, APPROVER]
+      description: Đối chiếu đang hoạt động của hóa đơn (nếu có) bị hủy và hạn mức đã giữ được hoàn trong cùng giao dịch.
+      x-roles: [ADMIN, APPROVER]
       parameters:
         - { $ref: '#/components/parameters/InvoiceId' }
         - { $ref: '#/components/parameters/IfMatch' }
@@ -418,10 +467,8 @@ paths:
       parameters:
         - { $ref: '#/components/parameters/InvoiceId' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
-      headers:
-        ETag:
-        $ref: '#/components/headers/ETag'
       requestBody:
+        required: false
         content:
           application/json:
             schema:
@@ -430,18 +477,29 @@ paths:
                 policy_id:
                   type: string
                   format: uuid
-                  description: Bỏ trống để dùng chính sách mặc định theo nhà cung cấp.
+                  description: |
+                    Bỏ trống để hệ thống tự chọn. Chỉ nhận chính sách đang hoạt động, áp dụng được cho hóa đơn
+                    và không lỏng hơn chính sách tự chọn; ngược lại trả `422`.
                 candidate_po_ids:
                   type: array
+                  maxItems: 20
+                  description: |
+                    Chỉ tìm ứng viên trong các PO này, ưu tiên theo thứ tự đã cho. Khi có giá trị, PO và dòng PO
+                    ghi trên hóa đơn không còn được dùng làm gợi ý.
                   items: { type: string, format: uuid }
       responses:
         '201':
           description: Kết quả đối chiếu
+          headers:
+            ETag:
+              description: Phiên bản của đối chiếu vừa tạo; không có nếu không tạo được đối chiếu.
+              schema: { type: string }
           content:
             application/json:
               schema: { $ref: '#/components/schemas/MatchRunResult' }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Validation' }
 
   /matches:
     get:
@@ -462,14 +520,13 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/PageMeta'
-                  - type: object
-                    required: [items]
-                    properties:
-                      items:
-                        type: array
-                        items: { $ref: '#/components/schemas/MatchProposal' }
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/MatchDetail' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
     post:
       tags: [Matching]
       summary: Tạo đối chiếu thủ công (ghép một-nhiều, nhiều-một)
@@ -488,7 +545,7 @@ paths:
             ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MatchProposal' }
+              schema: { $ref: '#/components/schemas/MatchDetail' }
         '409':
           description: Vượt hạn mức (`ALLOCATION_CAPACITY_EXCEEDED`) hoặc xung đột trạng thái
           content:
@@ -509,7 +566,7 @@ paths:
             ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MatchProposal' }
+              schema: { $ref: '#/components/schemas/MatchDetail' }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /matches/{matchId}/cancel:
@@ -521,6 +578,14 @@ paths:
         - { $ref: '#/components/parameters/MatchId' }
         - { $ref: '#/components/parameters/IfMatch' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
       responses:
         '200':
           description: OK
@@ -528,7 +593,7 @@ paths:
             ETag: { $ref: '#/components/headers/ETag' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/MatchProposal' }
+              schema: { $ref: '#/components/schemas/MatchDetail' }
         '409': { $ref: '#/components/responses/Conflict' }
         '412': { $ref: '#/components/responses/PreconditionFailed' }
         '428': { $ref: '#/components/responses/PreconditionRequired' }
@@ -602,13 +667,22 @@ paths:
       tags: [Approval and Posting]
       summary: Hạch toán (ghi sổ, chốt phân bổ, tạo bút toán)
       description: |
-        Chỉ role `POSTER` hoặc `ACCOUNTANT`. Người post không được trùng người tạo hoặc người duyệt.
+        Chỉ role `POSTER`. Người post không được trùng người tạo hoặc người duyệt.
         Giữ chỗ chuyển thành phân bổ chính thức trong cùng transaction với việc tạo bút toán.
-      x-roles: [POSTER, ACCOUNTANT]
+      x-roles: [POSTER]
       parameters:
         - { $ref: '#/components/parameters/MatchId' }
         - { $ref: '#/components/parameters/IfMatch' }
         - { $ref: '#/components/parameters/IdempotencyKey' }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                posting_date: { type: string, format: date, description: Mặc định là ngày hiện tại }
+                description: { type: string }
       responses:
         '200':
           description: Đã hạch toán
@@ -638,21 +712,21 @@ paths:
           schema: { $ref: '#/components/schemas/ExceptionType' }
         - name: status
           in: query
-          schema: { type: string, enum: [OPEN, RESOLVED, DISMISSED] }
+          schema: { $ref: '#/components/schemas/ExceptionStatus' }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/PageMeta'
-                  - type: object
-                    required: [items]
-                    properties:
-                      items:
-                        type: array
-                        items: { $ref: '#/components/schemas/MatchException' }
+                type: object
+                required: [items, hasNext]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/MatchException' }
+                  nextCursor: { type: string, nullable: true }
+                  hasNext: { type: boolean }
 
   /exceptions/{exceptionId}/resolve:
     post:
@@ -694,14 +768,28 @@ paths:
     get:
       tags: [Policies]
       summary: Danh sách chính sách sai lệch cho phép
+      parameters:
+        - { $ref: '#/components/parameters/Limit' }
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: supplier_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: is_active
+          in: query
+          schema: { type: boolean }
       responses:
         '200':
           description: OK
           content:
             application/json:
               schema:
-                type: array
-                items: { $ref: '#/components/schemas/TolerancePolicy' }
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/TolerancePolicy' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
     post:
       tags: [Policies]
       summary: Tạo chính sách
@@ -724,6 +812,23 @@ paths:
         '422': { $ref: '#/components/responses/Validation' }
 
   /tolerance-policies/{policyId}:
+    get:
+      tags: [Policies]
+      summary: Chi tiết chính sách
+      parameters:
+        - name: policyId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: OK
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TolerancePolicy' }
+        '404': { $ref: '#/components/responses/NotFound' }
     put:
       tags: [Policies]
       summary: Cập nhật chính sách
@@ -761,13 +866,17 @@ paths:
         - { $ref: '#/components/parameters/Cursor' }
         - name: entity_type
           in: query
-          schema: { type: string, enum: [SUPPLIER, INVOICE, PURCHASE_ORDER, GOODS_RECEIPT, MATCH, EXCEPTION, POLICY] }
+          schema: { type: string, enum: [SUPPLIER, INVOICE, PURCHASE_ORDER, GOODS_RECEIPT, MATCH, MATCH_EXCEPTION, POLICY] }
         - name: entity_id
           in: query
           schema: { type: string, format: uuid }
         - name: actor_id
           in: query
           schema: { type: string, format: uuid }
+        - name: actor_username
+          in: query
+          description: Đúng tên đăng nhập của người thực hiện. Tên không tồn tại trả danh sách trống.
+          schema: { type: string }
         - name: from
           in: query
           schema: { type: string, format: date-time }
@@ -780,20 +889,19 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: '#/components/schemas/PageMeta'
-                  - type: object
-                    required: [items]
-                    properties:
-                      items:
-                        type: array
-                        items: { $ref: '#/components/schemas/AuditLog' }
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditLog' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
 
   /reports/vat-input:
     get:
       tags: [Audit and Reports]
       summary: Báo cáo thuế GTGT đầu vào của các hóa đơn đã post
-      x-roles: [AUDITOR, ADMIN, POSTER, ACCOUNTANT]
+      x-roles: [AUDITOR, ADMIN, POSTER]
       parameters:
         - name: period
           in: query
@@ -807,10 +915,14 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [period, total_vat, rows]
+                required: [period, period_from, period_to, total_before_tax, total_vat, invoice_count, rows]
                 properties:
                   period: { type: string }
+                  period_from: { type: string, format: date }
+                  period_to: { type: string, format: date }
+                  total_before_tax: { $ref: '#/components/schemas/Money' }
                   total_vat: { $ref: '#/components/schemas/Money' }
+                  invoice_count: { type: integer }
                   rows:
                     type: array
                     items: { $ref: '#/components/schemas/VatRow' }
@@ -903,15 +1015,14 @@ components:
 
   schemas:
     Money:
-      type: string
-      pattern: '^-?\d+(\.\d{1,4})?$'
-      example: '1500000'
-      description: Số thập phân dạng chuỗi.
+      type: number
+      example: 1500000
+      description: Số thập phân chính xác, tối đa 4 chữ số lẻ. Request nhận thêm dạng chuỗi thập phân.
 
     Quantity:
-      type: string
-      pattern: '^\d+(\.\d{1,4})?$'
-      example: '10.5'
+      type: number
+      example: 10.5
+      description: Số thập phân chính xác, tối đa 4 chữ số lẻ. Request nhận thêm dạng chuỗi thập phân.
 
     Currency:
       type: string
@@ -920,12 +1031,15 @@ components:
 
     PageMeta:
       type: object
+      required: [has_next, limit]
       properties:
         next_cursor: { type: string, nullable: true }
+        has_next: { type: boolean }
+        limit: { type: integer }
 
     Role:
       type: string
-      enum: [ADMIN, BUYER, MATCHER, APPROVER, POSTER, ACCOUNTANT, AUDITOR]
+      enum: [ADMIN, MATCHER, APPROVER, POSTER, AUDITOR]
 
     User:
       type: object
@@ -935,7 +1049,8 @@ components:
         username: { type: string }
         roles:
           type: array
-          items: { $ref: '#/components/schemas/Role' }
+          description: Tên vai trò viết thường.
+          items: { type: string, enum: [admin, matcher, approver, poster, auditor] }
 
     Problem:
       type: object
@@ -965,7 +1080,13 @@ components:
             - RESOURCE_NOT_FOUND
             - PRECONDITION_REQUIRED
             - DATABASE_TIMEOUT
+            - IDEMPOTENCY_IN_PROGRESS
+            - BAD_REQUEST
+            - METHOD_NOT_ALLOWED
+            - UNSUPPORTED_MEDIA_TYPE
+            - INTERNAL_SERVER_ERROR
         detail: { type: string }
+        instance: { type: string }
         trace_id: { type: string }
         errors:
           type: array
@@ -985,9 +1106,9 @@ components:
         code: ALLOCATION_CAPACITY_EXCEEDED
         detail: Dòng PO còn 3 đơn vị, yêu cầu 5.
         capacity:
-          po_line_id: 3f0c9c4e-1111-4a2b-9c1d-000000000001
-          remaining_qty: '3'
-          remaining_amount: '300000'
+          poLineId: 3f0c9c4e-1111-4a2b-9c1d-000000000001
+          remainingQty: 3
+          remainingAmount: 300000
 
     SupplierInput:
       type: object
@@ -996,7 +1117,7 @@ components:
         code: { type: string }
         name: { type: string }
         tax_code: { type: string, description: Mã số thuế }
-        address: { type: string }
+        address: { type: string, nullable: true }
 
     Supplier:
       allOf:
@@ -1027,10 +1148,15 @@ components:
       properties:
         line_no: { type: integer }
         item_code: { type: string }
-        description: { type: string }
+        item_category:
+          type: string
+          nullable: true
+          maxLength: 100
+          description: Nhóm hàng, dùng để chọn chính sách dung sai có cùng `item_category`. Lưu dạng chữ hoa.
+        description: { type: string, nullable: true }
         ordered_qty: { $ref: '#/components/schemas/Quantity' }
         unit_price: { $ref: '#/components/schemas/Money' }
-        vat_rate: { type: string, example: '0.10', description: Thuế suất GTGT dạng thập phân }
+        vat_rate: { type: number, example: 0.1, description: 'Thuế suất GTGT dạng thập phân, từ 0 đến 1' }
 
     PurchaseOrderLine:
       allOf:
@@ -1040,11 +1166,15 @@ components:
           properties:
             id: { type: string, format: uuid }
             line_amount: { $ref: '#/components/schemas/Money' }
-            capacity: { $ref: '#/components/schemas/Capacity' }
+            vat_amount: { $ref: '#/components/schemas/Money' }
+            capacity:
+              nullable: true
+              allOf:
+                - $ref: '#/components/schemas/Capacity'
 
     PurchaseOrder:
       type: object
-      required: [id, po_number, supplier_id, order_date, currency, status, version, lines]
+      required: [id, po_number, supplier_id, order_date, currency, status, version]
       properties:
         id: { type: string, format: uuid }
         po_number: { type: string }
@@ -1053,9 +1183,13 @@ components:
         currency: { $ref: '#/components/schemas/Currency' }
         status: { type: string, enum: [OPEN, PARTIALLY_INVOICED, FULLY_INVOICED, CLOSED] }
         total_amount: { $ref: '#/components/schemas/Money' }
-        version: { type: integer }
+        version: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
         lines:
           type: array
+          nullable: true
+          description: Chỉ có ở API chi tiết; danh sách trả `null`.
           items: { $ref: '#/components/schemas/PurchaseOrderLine' }
 
     Capacity:
@@ -1063,22 +1197,20 @@ components:
       description: |
         Hạn mức phân bổ của một dòng PO.
         `remaining = ordered - allocated - reserved`.
-        Ràng buộc bất biến: `allocated + reserved <= ordered`.
-      required: [po_line_id, ordered_qty, allocated_qty, reserved_qty, remaining_qty]
+        Ràng buộc bất biến: `allocated + reserved <= ordered`, cho cả số lượng và số tiền.
+      required: [poLineId, orderedQty, allocatedQty, reservedQty, receivedQty, remainingQty]
       properties:
-        po_line_id: { type: string, format: uuid }
-        ordered_qty: { $ref: '#/components/schemas/Quantity' }
-        received_qty: { $ref: '#/components/schemas/Quantity' }
-        allocated_qty: { $ref: '#/components/schemas/Quantity' }
-        reserved_qty: { $ref: '#/components/schemas/Quantity' }
-        available_qty: { $ref: '#/components/schemas/Quantity' }
-        remaining_qty: { $ref: '#/components/schemas/Quantity' }
-        ordered_amount: { $ref: '#/components/schemas/Money' }
-        received_amount: { $ref: '#/components/schemas/Money' }
-        allocated_amount: { $ref: '#/components/schemas/Money' }
-        reserved_amount: { $ref: '#/components/schemas/Money' }
-        remaining_amount: { $ref: '#/components/schemas/Money' }
-        version: { type: integer }
+        poLineId: { type: string, format: uuid }
+        orderedQty: { $ref: '#/components/schemas/Quantity' }
+        allocatedQty: { $ref: '#/components/schemas/Quantity' }
+        reservedQty: { $ref: '#/components/schemas/Quantity' }
+        receivedQty: { $ref: '#/components/schemas/Quantity' }
+        remainingQty: { $ref: '#/components/schemas/Quantity' }
+        orderedAmount: { $ref: '#/components/schemas/Money' }
+        allocatedAmount: { $ref: '#/components/schemas/Money' }
+        reservedAmount: { $ref: '#/components/schemas/Money' }
+        receivedAmount: { $ref: '#/components/schemas/Money' }
+        remainingAmount: { $ref: '#/components/schemas/Money' }
 
     GoodsReceiptInput:
       type: object
@@ -1100,13 +1232,30 @@ components:
               notes: { type: string }
 
     GoodsReceipt:
-      allOf:
-        - $ref: '#/components/schemas/GoodsReceiptInput'
-        - type: object
-          required: [id, created_at]
-          properties:
-            id: { type: string, format: uuid }
-            created_at: { type: string, format: date-time }
+      type: object
+      required: [id, grn_number, purchase_order_id, received_date, version, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        grn_number: { type: string }
+        purchase_order_id: { type: string, format: uuid }
+        received_date: { type: string, format: date }
+        notes: { type: string, nullable: true }
+        created_by: { type: string, format: uuid, nullable: true }
+        version: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        lines:
+          type: array
+          nullable: true
+          description: Chỉ có ở API chi tiết; danh sách trả `null`.
+          items:
+            type: object
+            required: [id, po_line_id, received_qty]
+            properties:
+              id: { type: string, format: uuid }
+              po_line_id: { type: string, format: uuid }
+              received_qty: { $ref: '#/components/schemas/Quantity' }
+              notes: { type: string, nullable: true }
 
     InvoiceStatus:
       type: string
@@ -1119,14 +1268,17 @@ components:
         line_no: { type: integer }
         po_line_id: { type: string, format: uuid, nullable: true }
         item_code: { type: string }
-        description: { type: string }
+        description: { type: string, nullable: true }
         qty: { $ref: '#/components/schemas/Quantity' }
         unit_price: { $ref: '#/components/schemas/Money' }
-        vat_rate: { type: string, example: '0.10' }
+        vat_rate: { type: number, example: 0.1 }
 
     InvoiceInput:
       type: object
-      required: [supplier_id, invoice_series, invoice_number, issue_date, currency, subtotal, vat_amount, total, lines]
+      description: |
+        `subtotal`, `vat_amount`, `total` không bắt buộc; nếu gửi thì server so với tổng tính từ các dòng
+        và trả `422` khi lệch quá ngưỡng làm tròn.
+      required: [supplier_id, invoice_series, invoice_number, issue_date, lines]
       properties:
         supplier_id: { type: string, format: uuid }
         purchase_order_id: { type: string, format: uuid, nullable: true }
@@ -1137,24 +1289,38 @@ components:
         subtotal: { $ref: '#/components/schemas/Money' }
         vat_amount: { $ref: '#/components/schemas/Money' }
         total: { $ref: '#/components/schemas/Money' }
-        e_invoice_lookup_code: { type: string, description: Mã tra cứu hóa đơn điện tử }
-        po_reference: { type: string, description: Số PO ghi trên hóa đơn, nếu có }
         lines:
           type: array
           minItems: 1
           items: { $ref: '#/components/schemas/InvoiceLineInput' }
 
     Invoice:
-      allOf:
-        - $ref: '#/components/schemas/InvoiceInput'
-        - type: object
-          required: [id, status, version, created_at]
-          properties:
-            id: { type: string, format: uuid }
-            status: { $ref: '#/components/schemas/InvoiceStatus' }
-            version: { type: integer }
-            created_by: { type: string, format: uuid }
-            created_at: { type: string, format: date-time }
+      type: object
+      required: [id, supplier_id, invoice_series, invoice_number, issue_date, currency, status, subtotal, vat_amount, total, version, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        supplier_id: { type: string, format: uuid }
+        purchase_order_id: { type: string, format: uuid, nullable: true }
+        invoice_series: { type: string, example: 1C26TAA }
+        invoice_number: { type: string }
+        issue_date: { type: string, format: date }
+        currency: { $ref: '#/components/schemas/Currency' }
+        status: { $ref: '#/components/schemas/InvoiceStatus' }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        vat_amount: { $ref: '#/components/schemas/Money' }
+        total: { $ref: '#/components/schemas/Money' }
+        created_by: { type: string, format: uuid, nullable: true }
+        approved_by: { type: string, format: uuid, nullable: true }
+        posted_by: { type: string, format: uuid, nullable: true }
+        status_reason: { type: string, nullable: true }
+        version: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        lines:
+          type: array
+          nullable: true
+          description: Chỉ có ở API chi tiết; danh sách trả `null`.
+          items: { $ref: '#/components/schemas/InvoiceLine' }
 
     MatchStatus:
       type: string
@@ -1165,6 +1331,8 @@ components:
       required: [invoice_id, allocations]
       properties:
         invoice_id: { type: string, format: uuid }
+        require_grn: { type: boolean, default: false, description: Bắt buộc số lượng ghép không vượt số đã nhận }
+        supplier_tax_code: { type: string, description: Mã số thuế ghi trên hóa đơn giấy để đối chiếu với NCC }
         allocations:
           type: array
           minItems: 1
@@ -1180,42 +1348,40 @@ components:
 
     MatchLine:
       type: object
+      required: [id, invoiceLineId, poId, poLineId, matchedQty, matchedAmount, withinTolerance]
       properties:
         id: { type: string, format: uuid }
-        invoice_line_id: { type: string, format: uuid }
-        po_id: { type: string, format: uuid }
-        po_line_id: { type: string, format: uuid }
-        grn_line_id: { type: string, format: uuid, nullable: true }
-        matched_qty: { $ref: '#/components/schemas/Quantity' }
-        invoice_unit_price: { $ref: '#/components/schemas/Money' }
-        po_unit_price: { $ref: '#/components/schemas/Money' }
-        matched_amount: { $ref: '#/components/schemas/Money' }
-        qty_variance: { $ref: '#/components/schemas/Quantity', nullable: true }
-        qty_variance_pct: { $ref: '#/components/schemas/Quantity', nullable: true }
-        price_variance: { $ref: '#/components/schemas/Money', nullable: true }
-        price_variance_pct: { $ref: '#/components/schemas/Quantity', nullable: true }
-        confidence_score: { type: string, nullable: true, example: '0.9300' }
-        within_tolerance: { type: boolean }
+        invoiceLineId: { type: string, format: uuid }
+        poId: { type: string, format: uuid }
+        poLineId: { type: string, format: uuid }
+        grnLineId: { type: string, format: uuid, nullable: true }
+        matchedQty: { $ref: '#/components/schemas/Quantity' }
+        invoiceUnitPrice: { $ref: '#/components/schemas/Money' }
+        poUnitPrice: { $ref: '#/components/schemas/Money' }
+        matchedAmount: { $ref: '#/components/schemas/Money' }
+        qtyVariance: { type: number, nullable: true }
+        qtyVariancePct: { type: number, nullable: true }
+        priceVariance: { type: number, nullable: true }
+        priceVariancePct: { type: number, nullable: true }
+        confidenceScore: { type: number, nullable: true, example: 0.93 }
+        withinTolerance: { type: boolean }
 
     MatchProposal:
       type: object
-      required: [id, invoice_id, status, source, has_variance_exception, version]
+      required: [id, invoiceId, status, source, allocationState, hasVarianceException, proposedBy, version, lines]
       properties:
         id: { type: string, format: uuid }
-        invoice_id: { type: string, format: uuid }
+        invoiceId: { type: string, format: uuid }
         status: { $ref: '#/components/schemas/MatchStatus' }
         source: { type: string, enum: [AUTO, MANUAL] }
-        allocation_state: { type: string, enum: [RESERVED, ALLOCATED, RELEASED] }
-        overall_confidence: { type: string, nullable: true, example: '0.9300' }
-        tolerance_policy_id: { type: string, format: uuid, nullable: true }
-        has_variance_exception: { type: boolean }
-        summary_reason: { type: string, nullable: true }
-        proposed_by: { type: string, format: uuid }
-        approved_by: { type: string, format: uuid, nullable: true }
-        posted_by: { type: string, format: uuid, nullable: true }
-        line_count: { type: integer }
-        exception_line_count: { type: integer }
-        total_matched_amount: { $ref: '#/components/schemas/Money' }
+        allocationState: { type: string, enum: [NONE, RESERVED, ALLOCATED, RELEASED] }
+        overallConfidence: { type: number, nullable: true, example: 0.93 }
+        tolerancePolicyId: { type: string, format: uuid, nullable: true }
+        hasVarianceException: { type: boolean }
+        summaryReason: { type: string, nullable: true }
+        proposedBy: { type: string, format: uuid }
+        approvedBy: { type: string, format: uuid, nullable: true }
+        postedBy: { type: string, format: uuid, nullable: true }
         version: { type: integer, format: int64 }
         lines:
           type: array
@@ -1224,35 +1390,35 @@ components:
     MatchRunResult:
       type: object
       required:
-        - invoice_id
-        - invoice_status
+        - invoiceId
+        - invoiceStatus
         - exceptions
-        - total_lines_processed
-        - reserved_pair_count
-        - capacity_exceeded_count
-        - missing_po_count
-        - missing_grn_count
-        - variance_exception_count
-        - run_at
+        - totalLinesProcessed
+        - reservedPairCount
+        - capacityExceededCount
+        - missingPoCount
+        - missingGrnCount
+        - varianceExceptionCount
+        - runAt
       properties:
-        invoice_id: { type: string, format: uuid }
-        invoice_status: { $ref: '#/components/schemas/InvoiceStatus' }
-        invoice_version: { type: integer, format: int64, nullable: true }
+        invoiceId: { type: string, format: uuid }
+        invoiceStatus: { $ref: '#/components/schemas/InvoiceStatus' }
+        invoiceVersion: { type: integer, format: int64, nullable: true }
         match:
+          nullable: true
           allOf:
             - $ref: '#/components/schemas/MatchProposal'
-          nullable: true
         exceptions:
           type: array
           items: { $ref: '#/components/schemas/MatchException' }
-        total_lines_processed: { type: integer }
-        reserved_pair_count: { type: integer }
-        capacity_exceeded_count: { type: integer }
-        missing_po_count: { type: integer }
-        missing_grn_count: { type: integer }
-        variance_exception_count: { type: integer }
-        overall_confidence: { type: string, nullable: true, example: '0.9300' }
-        run_at: { type: string, format: date-time }
+        totalLinesProcessed: { type: integer }
+        reservedPairCount: { type: integer }
+        capacityExceededCount: { type: integer }
+        missingPoCount: { type: integer }
+        missingGrnCount: { type: integer }
+        varianceExceptionCount: { type: integer }
+        overallConfidence: { type: number, nullable: true, example: 0.93 }
+        runAt: { type: string, format: date-time }
 
     ExceptionType:
       type: string
@@ -1273,17 +1439,25 @@ components:
       enum: [OPEN, RESOLVED, DISMISSED, WAIVED]
     MatchException:
       type: object
-      required: [id, type, invoice_id, status, version, created_at]
+      required: [id, invoiceId, exceptionType, status, message, version]
       properties:
         id: { type: string, format: uuid }
-        type: { $ref: '#/components/schemas/ExceptionType' }
-        invoice_id: { type: string, format: uuid }
-        match_id: { type: string, format: uuid, nullable: true }
-        status: { type: string, enum: [OPEN, RESOLVED, DISMISSED, WAIVED] }
-        details: { type: object, additionalProperties: true }
-        suggested_action: { type: string }
-        version: { type: integer }
-        created_at: { type: string, format: date-time }
+        invoiceId: { type: string, format: uuid }
+        invoiceLineId: { type: string, format: uuid, nullable: true }
+        poLineId: { type: string, format: uuid, nullable: true }
+        matchId: { type: string, format: uuid, nullable: true }
+        exceptionType: { $ref: '#/components/schemas/ExceptionType' }
+        status: { $ref: '#/components/schemas/ExceptionStatus' }
+        message: { type: string }
+        details:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: Gồm giá trị kỳ vọng, thực tế và `suggested_action`; khóa bên trong tùy loại ngoại lệ.
+        resolvedBy: { type: string, format: uuid, nullable: true }
+        resolvedAt: { type: string, format: date-time, nullable: true }
+        resolutionNote: { type: string, nullable: true }
+        version: { type: integer, format: int64 }
 
     PostingResult:
       type: object
@@ -1296,19 +1470,19 @@ components:
 
     TolerancePolicyInput:
       type: object
-      required: [name, qty_tolerance_pct, price_tolerance_pct, amount_tolerance_abs]
+      required: [name, qty_tolerance_pct, price_tolerance_pct]
       properties:
         name: { type: string }
         supplier_id: { type: string, format: uuid, nullable: true }
         item_category: { type: string, nullable: true }
-        min_amount: { $ref: '#/components/schemas/Money', nullable: true }
-        max_amount: { $ref: '#/components/schemas/Money', nullable: true }
-        qty_tolerance_pct: { $ref: '#/components/schemas/Quantity', example: '2.0000' }
-        price_tolerance_pct: { $ref: '#/components/schemas/Quantity', example: '1.5000' }
-        amount_tolerance_abs: { $ref: '#/components/schemas/Money', example: '10000.0000' }
+        min_amount: { type: string, nullable: true, example: '0.0000' }
+        max_amount: { type: string, nullable: true, example: '50000000.0000' }
+        qty_tolerance_pct: { $ref: '#/components/schemas/DecimalString' }
+        price_tolerance_pct: { $ref: '#/components/schemas/DecimalString' }
+        amount_tolerance_abs: { $ref: '#/components/schemas/DecimalString' }
         require_grn: { type: boolean, default: true }
         is_default: { type: boolean, default: false }
-        active: { type: boolean, default: true }
+        is_active: { type: boolean, default: true }
 
     TolerancePolicy:
       allOf:
@@ -1317,33 +1491,69 @@ components:
           required: [id, version]
           properties:
             id: { type: string, format: uuid }
+            supplier_code: { type: string, nullable: true }
             version: { type: integer }
+            created_at: { type: string, format: date-time }
 
     AuditLog:
       type: object
+      required: [id, occurred_at, action, entity_type, entity_id]
       properties:
-        id: { type: string, format: uuid }
+        id: { type: integer, format: int64 }
         occurred_at: { type: string, format: date-time }
-        actor_id: { type: string, format: uuid }
+        actor_id: { type: string, format: uuid, nullable: true }
+        actor_username:
+          type: string
+          nullable: true
+          description: Tên đăng nhập hiện tại; trống khi do hệ thống ghi hoặc người dùng không còn tồn tại.
         actor_roles:
           type: array
           items: { type: string }
-        action: { type: string, example: MATCH_APPROVED }
+        action: { type: string, example: APPROVE_MATCH }
         entity_type: { type: string }
         entity_id: { type: string, format: uuid }
-        before: { type: object, additionalProperties: true, nullable: true }
-        after: { type: object, additionalProperties: true, nullable: true }
-        request_id: { type: string }
-        ip_address: { type: string }
+        before_data: { type: object, additionalProperties: true, nullable: true }
+        after_data: { type: object, additionalProperties: true, nullable: true }
+        request_id: { type: string, nullable: true }
+        ip_address: { type: string, nullable: true }
+
+    DecimalString:
+      type: string
+      pattern: '^\d+(\.\d{1,4})?$'
+      example: '2.0000'
+      description: Số thập phân dạng chuỗi, chỉ dùng cho chính sách dung sai.
+
+    InvoiceLine:
+      allOf:
+        - $ref: '#/components/schemas/InvoiceLineInput'
+        - type: object
+          required: [id, matched_qty]
+          properties:
+            id: { type: string, format: uuid }
+            matched_qty: { $ref: '#/components/schemas/Quantity' }
+            line_amount: { $ref: '#/components/schemas/Money' }
+            vat_amount: { $ref: '#/components/schemas/Money' }
+
+    MatchDetail:
+      description: '`MatchProposal` kèm số liệu tổng hợp, dùng cho xem, tạo thủ công và hủy.'
+      allOf:
+        - $ref: '#/components/schemas/MatchProposal'
+        - type: object
+          required: [lineCount, exceptionLineCount, totalMatchedAmount]
+          properties:
+            lineCount: { type: integer }
+            exceptionLineCount: { type: integer }
+            totalMatchedAmount: { $ref: '#/components/schemas/Money' }
 
     VatRow:
       type: object
+      required: [supplier_tax_code, invoice_series, invoice_number, issue_date, subtotal_before_tax, vat_rate, vat_amount]
       properties:
-        invoice_id: { type: string, format: uuid }
         supplier_tax_code: { type: string }
+        supplier_name: { type: string }
         invoice_series: { type: string }
         invoice_number: { type: string }
         issue_date: { type: string, format: date }
-        subtotal: { $ref: '#/components/schemas/Money' }
-        vat_rate: { type: string }
+        subtotal_before_tax: { $ref: '#/components/schemas/Money' }
+        vat_rate: { type: number }
         vat_amount: { $ref: '#/components/schemas/Money' }

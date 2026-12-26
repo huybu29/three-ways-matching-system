@@ -39,9 +39,15 @@ export interface paths {
                     content: {
                         "application/json": {
                             access_token: string;
-                            /** @example 3600 */
+                            /** @example Bearer */
+                            token_type: string;
+                            /**
+                             * Format: int64
+                             * @description Số giây token còn hiệu lực
+                             * @example 86400
+                             */
                             expires_in: number;
-                            user?: components["schemas"]["User"];
+                            user: components["schemas"]["User"];
                         };
                     };
                 };
@@ -105,7 +111,6 @@ export interface paths {
                     limit?: components["parameters"]["Limit"];
                     cursor?: components["parameters"]["Cursor"];
                     tax_code?: string;
-                    q?: string;
                 };
                 header?: never;
                 path?: never;
@@ -119,8 +124,9 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageMeta"] & {
-                            items: components["schemas"]["Supplier"][];
+                        "application/json": {
+                            data: components["schemas"]["Supplier"][];
+                            meta: components["schemas"]["PageMeta"];
                         };
                     };
                 };
@@ -248,7 +254,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Danh sách PO */
+        /** Danh sách PO, mới nhất trước */
         get: {
             parameters: {
                 query?: {
@@ -256,6 +262,8 @@ export interface paths {
                     cursor?: components["parameters"]["Cursor"];
                     supplier_id?: string;
                     status?: "OPEN" | "PARTIALLY_INVOICED" | "FULLY_INVOICED" | "CLOSED";
+                    /** @description Tìm theo một phần số PO. */
+                    po_number?: string;
                 };
                 header?: never;
                 path?: never;
@@ -269,8 +277,9 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageMeta"] & {
-                            items: components["schemas"]["PurchaseOrder"][];
+                        "application/json": {
+                            data: components["schemas"]["PurchaseOrder"][];
+                            meta: components["schemas"]["PageMeta"];
                         };
                     };
                 };
@@ -354,6 +363,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/purchase-orders/{poId}/close": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Đóng PO, không cho đối chiếu thêm */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description ETag của phiên bản client đã đọc. Sai phiên bản trả `412`, thiếu trả `428`. */
+                    "If-Match": components["parameters"]["IfMatch"];
+                    /** @description UUID do client sinh. Gửi lại cùng key trả về kết quả của lần đầu trong 24 giờ. */
+                    "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                };
+                path: {
+                    poId: components["parameters"]["PoId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Đã đóng */
+                200: {
+                    headers: {
+                        ETag: components["headers"]["ETag"];
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PurchaseOrder"];
+                    };
+                };
+                404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                412: components["responses"]["PreconditionFailed"];
+                428: components["responses"]["PreconditionRequired"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/purchase-orders/{poId}/lines/{lineId}/capacity": {
         parameters: {
             query?: never;
@@ -408,6 +465,8 @@ export interface paths {
                     limit?: components["parameters"]["Limit"];
                     cursor?: components["parameters"]["Cursor"];
                     purchase_order_id?: string;
+                    /** @description Tìm theo một phần số phiếu. */
+                    grn_number?: string;
                 };
                 header?: never;
                 path?: never;
@@ -421,8 +480,9 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageMeta"] & {
-                            items: components["schemas"]["GoodsReceipt"][];
+                        "application/json": {
+                            data: components["schemas"]["GoodsReceipt"][];
+                            meta: components["schemas"]["PageMeta"];
                         };
                     };
                 };
@@ -465,6 +525,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goods-receipts/{grnId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Chi tiết GRN */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    grnId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        ETag: components["headers"]["ETag"];
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GoodsReceipt"];
+                    };
+                };
+                404: components["responses"]["NotFound"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/invoices": {
         parameters: {
             query?: never;
@@ -472,7 +572,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Danh sách hóa đơn */
+        /** Danh sách hóa đơn, mới nhất trước */
         get: {
             parameters: {
                 query?: {
@@ -495,8 +595,9 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageMeta"] & {
-                            items: components["schemas"]["Invoice"][];
+                        "application/json": {
+                            data: components["schemas"]["Invoice"][];
+                            meta: components["schemas"]["PageMeta"];
                         };
                     };
                 };
@@ -597,7 +698,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Hủy hóa đơn (chưa post) */
+        /**
+         * Hủy hóa đơn (chưa post)
+         * @description Đối chiếu đang hoạt động của hóa đơn (nếu có) bị hủy và hạn mức đã giữ được hoàn trong cùng giao dịch.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -673,9 +777,14 @@ export interface paths {
                     "application/json": {
                         /**
                          * Format: uuid
-                         * @description Bỏ trống để dùng chính sách mặc định theo nhà cung cấp.
+                         * @description Bỏ trống để hệ thống tự chọn. Chỉ nhận chính sách đang hoạt động, áp dụng được cho hóa đơn
+                         *     và không lỏng hơn chính sách tự chọn; ngược lại trả `422`.
                          */
                         policy_id?: string;
+                        /**
+                         * @description Chỉ tìm ứng viên trong các PO này, ưu tiên theo thứ tự đã cho. Khi có giá trị, PO và dòng PO
+                         *     ghi trên hóa đơn không còn được dùng làm gợi ý.
+                         */
                         candidate_po_ids?: string[];
                     };
                 };
@@ -684,6 +793,8 @@ export interface paths {
                 /** @description Kết quả đối chiếu */
                 201: {
                     headers: {
+                        /** @description Phiên bản của đối chiếu vừa tạo; không có nếu không tạo được đối chiếu. */
+                        ETag?: string;
                         [name: string]: unknown;
                     };
                     content: {
@@ -692,6 +803,7 @@ export interface paths {
                 };
                 404: components["responses"]["NotFound"];
                 409: components["responses"]["Conflict"];
+                422: components["responses"]["Validation"];
             };
         };
         delete?: never;
@@ -728,8 +840,9 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageMeta"] & {
-                            items: components["schemas"]["MatchProposal"][];
+                        "application/json": {
+                            data: components["schemas"]["MatchDetail"][];
+                            meta: components["schemas"]["PageMeta"];
                         };
                     };
                 };
@@ -760,7 +873,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["MatchProposal"];
+                        "application/json": components["schemas"]["MatchDetail"];
                     };
                 };
                 /** @description Vượt hạn mức (`ALLOCATION_CAPACITY_EXCEEDED`) hoặc xung đột trạng thái */
@@ -807,7 +920,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["MatchProposal"];
+                        "application/json": components["schemas"]["MatchDetail"];
                     };
                 };
                 404: components["responses"]["NotFound"];
@@ -845,7 +958,13 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        reason?: string;
+                    };
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -854,7 +973,7 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["MatchProposal"];
+                        "application/json": components["schemas"]["MatchDetail"];
                     };
                 };
                 409: components["responses"]["Conflict"];
@@ -997,7 +1116,7 @@ export interface paths {
         put?: never;
         /**
          * Hạch toán (ghi sổ, chốt phân bổ, tạo bút toán)
-         * @description Chỉ role `POSTER` hoặc `ACCOUNTANT`. Người post không được trùng người tạo hoặc người duyệt.
+         * @description Chỉ role `POSTER`. Người post không được trùng người tạo hoặc người duyệt.
          *     Giữ chỗ chuyển thành phân bổ chính thức trong cùng transaction với việc tạo bút toán.
          */
         post: {
@@ -1014,7 +1133,18 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /**
+                         * Format: date
+                         * @description Mặc định là ngày hiện tại
+                         */
+                        posting_date?: string;
+                        description?: string;
+                    };
+                };
+            };
             responses: {
                 /** @description Đã hạch toán */
                 200: {
@@ -1060,7 +1190,7 @@ export interface paths {
                     limit?: components["parameters"]["Limit"];
                     cursor?: components["parameters"]["Cursor"];
                     type?: components["schemas"]["ExceptionType"];
-                    status?: "OPEN" | "RESOLVED" | "DISMISSED";
+                    status?: components["schemas"]["ExceptionStatus"];
                 };
                 header?: never;
                 path?: never;
@@ -1074,8 +1204,10 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageMeta"] & {
+                        "application/json": {
                             items: components["schemas"]["MatchException"][];
+                            nextCursor?: string | null;
+                            hasNext: boolean;
                         };
                     };
                 };
@@ -1154,7 +1286,12 @@ export interface paths {
         /** Danh sách chính sách sai lệch cho phép */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    limit?: components["parameters"]["Limit"];
+                    cursor?: components["parameters"]["Cursor"];
+                    supplier_id?: string;
+                    is_active?: boolean;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
@@ -1167,7 +1304,10 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["TolerancePolicy"][];
+                        "application/json": {
+                            data: components["schemas"]["TolerancePolicy"][];
+                            meta: components["schemas"]["PageMeta"];
+                        };
                     };
                 };
             };
@@ -1216,7 +1356,31 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Chi tiết chính sách */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    policyId: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        ETag: components["headers"]["ETag"];
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TolerancePolicy"];
+                    };
+                };
+                404: components["responses"]["NotFound"];
+            };
+        };
         /** Cập nhật chính sách */
         put: {
             parameters: {
@@ -1272,9 +1436,11 @@ export interface paths {
                 query?: {
                     limit?: components["parameters"]["Limit"];
                     cursor?: components["parameters"]["Cursor"];
-                    entity_type?: "SUPPLIER" | "INVOICE" | "PURCHASE_ORDER" | "GOODS_RECEIPT" | "MATCH" | "EXCEPTION" | "POLICY";
+                    entity_type?: "SUPPLIER" | "INVOICE" | "PURCHASE_ORDER" | "GOODS_RECEIPT" | "MATCH" | "MATCH_EXCEPTION" | "POLICY";
                     entity_id?: string;
                     actor_id?: string;
+                    /** @description Đúng tên đăng nhập của người thực hiện. Tên không tồn tại trả danh sách trống. */
+                    actor_username?: string;
                     from?: string;
                     to?: string;
                 };
@@ -1290,8 +1456,9 @@ export interface paths {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["PageMeta"] & {
-                            items: components["schemas"]["AuditLog"][];
+                        "application/json": {
+                            data: components["schemas"]["AuditLog"][];
+                            meta: components["schemas"]["PageMeta"];
                         };
                     };
                 };
@@ -1333,7 +1500,13 @@ export interface paths {
                     content: {
                         "application/json": {
                             period: string;
+                            /** Format: date */
+                            period_from: string;
+                            /** Format: date */
+                            period_to: string;
+                            total_before_tax: components["schemas"]["Money"];
                             total_vat: components["schemas"]["Money"];
+                            invoice_count: number;
                             rows: components["schemas"]["VatRow"][];
                         };
                     };
@@ -1353,12 +1526,15 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         /**
-         * @description Số thập phân dạng chuỗi.
+         * @description Số thập phân chính xác, tối đa 4 chữ số lẻ. Request nhận thêm dạng chuỗi thập phân.
          * @example 1500000
          */
-        Money: string;
-        /** @example 10.5 */
-        Quantity: string;
+        Money: number;
+        /**
+         * @description Số thập phân chính xác, tối đa 4 chữ số lẻ. Request nhận thêm dạng chuỗi thập phân.
+         * @example 10.5
+         */
+        Quantity: number;
         /**
          * @default VND
          * @enum {string}
@@ -1366,14 +1542,17 @@ export interface components {
         Currency: "VND" | "USD" | "EUR";
         PageMeta: {
             next_cursor?: string | null;
+            has_next: boolean;
+            limit: number;
         };
         /** @enum {string} */
-        Role: "ADMIN" | "BUYER" | "MATCHER" | "APPROVER" | "POSTER" | "ACCOUNTANT" | "AUDITOR";
+        Role: "ADMIN" | "MATCHER" | "APPROVER" | "POSTER" | "AUDITOR";
         User: {
             /** Format: uuid */
             id: string;
             username: string;
-            roles: components["schemas"]["Role"][];
+            /** @description Tên vai trò viết thường. */
+            roles: ("admin" | "matcher" | "approver" | "poster" | "auditor")[];
         };
         /**
          * @description RFC 7807 kèm mã lỗi nghiệp vụ.
@@ -1384,9 +1563,9 @@ export interface components {
          *       "code": "ALLOCATION_CAPACITY_EXCEEDED",
          *       "detail": "Dòng PO còn 3 đơn vị, yêu cầu 5.",
          *       "capacity": {
-         *         "po_line_id": "3f0c9c4e-1111-4a2b-9c1d-000000000001",
-         *         "remaining_qty": "3",
-         *         "remaining_amount": "300000"
+         *         "poLineId": "3f0c9c4e-1111-4a2b-9c1d-000000000001",
+         *         "remainingQty": 3,
+         *         "remainingAmount": 300000
          *       }
          *     }
          */
@@ -1396,8 +1575,9 @@ export interface components {
             title: string;
             status: number;
             /** @enum {string} */
-            code: "UNAUTHORIZED" | "FORBIDDEN" | "SOD_VIOLATION" | "NOT_FOUND" | "DUPLICATE_INVOICE" | "ALLOCATION_CAPACITY_EXCEEDED" | "INVALID_STATE_TRANSITION" | "IDEMPOTENCY_KEY_REUSED" | "DUPLICATE_SUPPLIER" | "DUPLICATE_RESOURCE" | "LOCK_CONFLICT" | "DEADLOCK_DETECTED" | "VERSION_CONFLICT" | "VALIDATION_ERROR" | "RESOURCE_NOT_FOUND" | "PRECONDITION_REQUIRED" | "DATABASE_TIMEOUT";
+            code: "UNAUTHORIZED" | "FORBIDDEN" | "SOD_VIOLATION" | "NOT_FOUND" | "DUPLICATE_INVOICE" | "ALLOCATION_CAPACITY_EXCEEDED" | "INVALID_STATE_TRANSITION" | "IDEMPOTENCY_KEY_REUSED" | "DUPLICATE_SUPPLIER" | "DUPLICATE_RESOURCE" | "LOCK_CONFLICT" | "DEADLOCK_DETECTED" | "VERSION_CONFLICT" | "VALIDATION_ERROR" | "RESOURCE_NOT_FOUND" | "PRECONDITION_REQUIRED" | "DATABASE_TIMEOUT" | "IDEMPOTENCY_IN_PROGRESS" | "BAD_REQUEST" | "METHOD_NOT_ALLOWED" | "UNSUPPORTED_MEDIA_TYPE" | "INTERNAL_SERVER_ERROR";
             detail?: string;
+            instance?: string;
             trace_id?: string;
             errors?: {
                 field?: string;
@@ -1411,7 +1591,7 @@ export interface components {
             name: string;
             /** @description Mã số thuế */
             tax_code: string;
-            address?: string;
+            address?: string | null;
         };
         Supplier: components["schemas"]["SupplierInput"] & {
             /** Format: uuid */
@@ -1432,20 +1612,23 @@ export interface components {
         PurchaseOrderLineInput: {
             line_no: number;
             item_code: string;
-            description?: string;
+            /** @description Nhóm hàng, dùng để chọn chính sách dung sai có cùng `item_category`. Lưu dạng chữ hoa. */
+            item_category?: string | null;
+            description?: string | null;
             ordered_qty: components["schemas"]["Quantity"];
             unit_price: components["schemas"]["Money"];
             /**
-             * @description Thuế suất GTGT dạng thập phân
-             * @example 0.10
+             * @description Thuế suất GTGT dạng thập phân, từ 0 đến 1
+             * @example 0.1
              */
-            vat_rate: string;
+            vat_rate: number;
         };
         PurchaseOrderLine: components["schemas"]["PurchaseOrderLineInput"] & {
             /** Format: uuid */
             id: string;
             line_amount?: components["schemas"]["Money"];
-            capacity?: components["schemas"]["Capacity"];
+            vat_amount?: components["schemas"]["Money"];
+            capacity?: components["schemas"]["Capacity"] | null;
         };
         PurchaseOrder: {
             /** Format: uuid */
@@ -1459,29 +1642,33 @@ export interface components {
             /** @enum {string} */
             status: "OPEN" | "PARTIALLY_INVOICED" | "FULLY_INVOICED" | "CLOSED";
             total_amount?: components["schemas"]["Money"];
+            /** Format: int64 */
             version: number;
-            lines: components["schemas"]["PurchaseOrderLine"][];
+            /** Format: date-time */
+            created_at?: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description Chỉ có ở API chi tiết; danh sách trả `null`. */
+            lines?: components["schemas"]["PurchaseOrderLine"][] | null;
         };
         /**
          * @description Hạn mức phân bổ của một dòng PO.
          *     `remaining = ordered - allocated - reserved`.
-         *     Ràng buộc bất biến: `allocated + reserved <= ordered`.
+         *     Ràng buộc bất biến: `allocated + reserved <= ordered`, cho cả số lượng và số tiền.
          */
         Capacity: {
             /** Format: uuid */
-            po_line_id: string;
-            ordered_qty: components["schemas"]["Quantity"];
-            received_qty?: components["schemas"]["Quantity"];
-            allocated_qty: components["schemas"]["Quantity"];
-            reserved_qty: components["schemas"]["Quantity"];
-            available_qty?: components["schemas"]["Quantity"];
-            remaining_qty: components["schemas"]["Quantity"];
-            ordered_amount?: components["schemas"]["Money"];
-            received_amount?: components["schemas"]["Money"];
-            allocated_amount?: components["schemas"]["Money"];
-            reserved_amount?: components["schemas"]["Money"];
-            remaining_amount?: components["schemas"]["Money"];
-            version?: number;
+            poLineId: string;
+            orderedQty: components["schemas"]["Quantity"];
+            allocatedQty: components["schemas"]["Quantity"];
+            reservedQty: components["schemas"]["Quantity"];
+            receivedQty: components["schemas"]["Quantity"];
+            remainingQty: components["schemas"]["Quantity"];
+            orderedAmount?: components["schemas"]["Money"];
+            allocatedAmount?: components["schemas"]["Money"];
+            reservedAmount?: components["schemas"]["Money"];
+            receivedAmount?: components["schemas"]["Money"];
+            remainingAmount?: components["schemas"]["Money"];
         };
         GoodsReceiptInput: {
             grn_number: string;
@@ -1497,11 +1684,32 @@ export interface components {
                 notes?: string;
             }[];
         };
-        GoodsReceipt: components["schemas"]["GoodsReceiptInput"] & {
+        GoodsReceipt: {
             /** Format: uuid */
             id: string;
+            grn_number: string;
+            /** Format: uuid */
+            purchase_order_id: string;
+            /** Format: date */
+            received_date: string;
+            notes?: string | null;
+            /** Format: uuid */
+            created_by?: string | null;
+            /** Format: int64 */
+            version: number;
             /** Format: date-time */
             created_at: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description Chỉ có ở API chi tiết; danh sách trả `null`. */
+            lines?: {
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                po_line_id: string;
+                received_qty: components["schemas"]["Quantity"];
+                notes?: string | null;
+            }[] | null;
         };
         /** @enum {string} */
         InvoiceStatus: "RECEIVED" | "MATCHING" | "MATCHED" | "EXCEPTION" | "APPROVED" | "POSTED" | "REJECTED" | "VOID";
@@ -1510,12 +1718,16 @@ export interface components {
             /** Format: uuid */
             po_line_id?: string | null;
             item_code: string;
-            description?: string;
+            description?: string | null;
             qty: components["schemas"]["Quantity"];
             unit_price: components["schemas"]["Money"];
-            /** @example 0.10 */
-            vat_rate: string;
+            /** @example 0.1 */
+            vat_rate: number;
         };
+        /**
+         * @description `subtotal`, `vat_amount`, `total` không bắt buộc; nếu gửi thì server so với tổng tính từ các dòng
+         *     và trả `422` khi lệch quá ngưỡng làm tròn.
+         */
         InvoiceInput: {
             /** Format: uuid */
             supplier_id: string;
@@ -1529,31 +1741,57 @@ export interface components {
             invoice_number: string;
             /** Format: date */
             issue_date: string;
+            currency?: components["schemas"]["Currency"];
+            subtotal?: components["schemas"]["Money"];
+            vat_amount?: components["schemas"]["Money"];
+            total?: components["schemas"]["Money"];
+            lines: components["schemas"]["InvoiceLineInput"][];
+        };
+        Invoice: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            supplier_id: string;
+            /** Format: uuid */
+            purchase_order_id?: string | null;
+            /** @example 1C26TAA */
+            invoice_series: string;
+            invoice_number: string;
+            /** Format: date */
+            issue_date: string;
             currency: components["schemas"]["Currency"];
+            status: components["schemas"]["InvoiceStatus"];
             subtotal: components["schemas"]["Money"];
             vat_amount: components["schemas"]["Money"];
             total: components["schemas"]["Money"];
-            /** @description Mã tra cứu hóa đơn điện tử */
-            e_invoice_lookup_code?: string;
-            /** @description Số PO ghi trên hóa đơn */
-            po_reference?: string;
-            lines: components["schemas"]["InvoiceLineInput"][];
-        };
-        Invoice: components["schemas"]["InvoiceInput"] & {
             /** Format: uuid */
-            id: string;
-            status: components["schemas"]["InvoiceStatus"];
+            created_by?: string | null;
+            /** Format: uuid */
+            approved_by?: string | null;
+            /** Format: uuid */
+            posted_by?: string | null;
+            status_reason?: string | null;
+            /** Format: int64 */
             version: number;
-            /** Format: uuid */
-            created_by?: string;
             /** Format: date-time */
             created_at: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description Chỉ có ở API chi tiết; danh sách trả `null`. */
+            lines?: components["schemas"]["InvoiceLine"][] | null;
         };
         /** @enum {string} */
         MatchStatus: "PROPOSED" | "APPROVED" | "POSTED" | "REJECTED" | "CANCELLED";
         ManualMatchInput: {
             /** Format: uuid */
             invoice_id: string;
+            /**
+             * @description Bắt buộc số lượng ghép không vượt số đã nhận
+             * @default false
+             */
+            require_grn: boolean;
+            /** @description Mã số thuế ghi trên hóa đơn giấy để đối chiếu với NCC */
+            supplier_tax_code?: string;
             allocations: {
                 /** Format: uuid */
                 invoice_line_id: string;
@@ -1567,74 +1805,71 @@ export interface components {
         };
         MatchLine: {
             /** Format: uuid */
-            id?: string;
+            id: string;
             /** Format: uuid */
-            invoice_line_id?: string;
+            invoiceLineId: string;
             /** Format: uuid */
-            po_id?: string;
+            poId: string;
             /** Format: uuid */
-            po_line_id?: string;
+            poLineId: string;
             /** Format: uuid */
-            grn_line_id?: string | null;
-            matched_qty?: components["schemas"]["Quantity"];
-            invoice_unit_price?: components["schemas"]["Money"];
-            po_unit_price?: components["schemas"]["Money"];
-            matched_amount?: components["schemas"]["Money"];
-            qty_variance?: components["schemas"]["Quantity"];
-            qty_variance_pct?: components["schemas"]["Quantity"];
-            price_variance?: components["schemas"]["Money"];
-            price_variance_pct?: components["schemas"]["Quantity"];
-            /** @example 0.9300 */
-            confidence_score?: string | null;
-            within_tolerance?: boolean;
+            grnLineId?: string | null;
+            matchedQty: components["schemas"]["Quantity"];
+            invoiceUnitPrice?: components["schemas"]["Money"];
+            poUnitPrice?: components["schemas"]["Money"];
+            matchedAmount: components["schemas"]["Money"];
+            qtyVariance?: number | null;
+            qtyVariancePct?: number | null;
+            priceVariance?: number | null;
+            priceVariancePct?: number | null;
+            /** @example 0.93 */
+            confidenceScore?: number | null;
+            withinTolerance: boolean;
         };
         MatchProposal: {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
-            invoice_id: string;
+            invoiceId: string;
             status: components["schemas"]["MatchStatus"];
             /** @enum {string} */
             source: "AUTO" | "MANUAL";
             /** @enum {string} */
-            allocation_state?: "RESERVED" | "ALLOCATED" | "RELEASED";
-            /** @example 0.9300 */
-            overall_confidence?: string | null;
+            allocationState: "NONE" | "RESERVED" | "ALLOCATED" | "RELEASED";
+            /** @example 0.93 */
+            overallConfidence?: number | null;
             /** Format: uuid */
-            tolerance_policy_id?: string | null;
-            has_variance_exception: boolean;
-            summary_reason?: string | null;
+            tolerancePolicyId?: string | null;
+            hasVarianceException: boolean;
+            summaryReason?: string | null;
             /** Format: uuid */
-            proposed_by?: string;
+            proposedBy: string;
             /** Format: uuid */
-            approved_by?: string | null;
+            approvedBy?: string | null;
             /** Format: uuid */
-            posted_by?: string | null;
-            line_count?: number;
-            exception_line_count?: number;
-            total_matched_amount?: components["schemas"]["Money"];
+            postedBy?: string | null;
             /** Format: int64 */
             version: number;
-            lines?: components["schemas"]["MatchLine"][];
+            lines: components["schemas"]["MatchLine"][];
         };
         MatchRunResult: {
             /** Format: uuid */
-            invoice_id: string;
-            invoice_status: components["schemas"]["InvoiceStatus"];
+            invoiceId: string;
+            invoiceStatus: components["schemas"]["InvoiceStatus"];
             /** Format: int64 */
-            invoice_version?: number | null;
+            invoiceVersion?: number | null;
             match?: components["schemas"]["MatchProposal"] | null;
             exceptions: components["schemas"]["MatchException"][];
-            total_lines_processed: number;
-            reserved_pair_count: number;
-            capacity_exceeded_count: number;
-            missing_po_count: number;
-            missing_grn_count: number;
-            variance_exception_count: number;
-            /** @example 0.9300 */
-            overall_confidence?: string | null;
+            totalLinesProcessed: number;
+            reservedPairCount: number;
+            capacityExceededCount: number;
+            missingPoCount: number;
+            missingGrnCount: number;
+            varianceExceptionCount: number;
+            /** @example 0.93 */
+            overallConfidence?: number | null;
             /** Format: date-time */
-            run_at: string;
+            runAt: string;
         };
         /** @enum {string} */
         ExceptionType: "PRICE_VARIANCE" | "QTY_VARIANCE" | "MISSING_GRN" | "CAPACITY_EXCEEDED" | "TAX_RATE_MISMATCH" | "TAX_CODE_MISMATCH" | "NO_CANDIDATE_PO" | "AMOUNT_VARIANCE" | "MISSING_PO" | "DUPLICATE_INVOICE" | "CURRENCY_MISMATCH";
@@ -1643,20 +1878,28 @@ export interface components {
         MatchException: {
             /** Format: uuid */
             id: string;
-            type: components["schemas"]["ExceptionType"];
             /** Format: uuid */
-            invoice_id: string;
+            invoiceId: string;
             /** Format: uuid */
-            match_id?: string | null;
-            /** @enum {string} */
-            status: "OPEN" | "RESOLVED" | "DISMISSED" | "WAIVED";
+            invoiceLineId?: string | null;
+            /** Format: uuid */
+            poLineId?: string | null;
+            /** Format: uuid */
+            matchId?: string | null;
+            exceptionType: components["schemas"]["ExceptionType"];
+            status: components["schemas"]["ExceptionStatus"];
+            message: string;
+            /** @description Gồm giá trị kỳ vọng, thực tế và `suggested_action`; khóa bên trong tùy loại ngoại lệ. */
             details?: {
                 [key: string]: unknown;
-            };
-            suggested_action?: string;
-            version: number;
+            } | null;
+            /** Format: uuid */
+            resolvedBy?: string | null;
             /** Format: date-time */
-            created_at: string;
+            resolvedAt?: string | null;
+            resolutionNote?: string | null;
+            /** Format: int64 */
+            version: number;
         };
         PostingResult: {
             match: components["schemas"]["MatchProposal"];
@@ -1670,59 +1913,80 @@ export interface components {
             /** Format: uuid */
             supplier_id?: string | null;
             item_category?: string | null;
-            min_amount?: components["schemas"]["Money"];
-            max_amount?: components["schemas"]["Money"];
-            /** @example 2.0000 */
-            qty_tolerance_pct: components["schemas"]["Quantity"];
-            /** @example 1.5000 */
-            price_tolerance_pct: components["schemas"]["Quantity"];
-            /** @example 10000.0000 */
-            amount_tolerance_abs: components["schemas"]["Money"];
+            /** @example 0.0000 */
+            min_amount?: string | null;
+            /** @example 50000000.0000 */
+            max_amount?: string | null;
+            qty_tolerance_pct: components["schemas"]["DecimalString"];
+            price_tolerance_pct: components["schemas"]["DecimalString"];
+            amount_tolerance_abs?: components["schemas"]["DecimalString"];
             /** @default true */
             require_grn: boolean;
             /** @default false */
             is_default: boolean;
             /** @default true */
-            active: boolean;
+            is_active: boolean;
         };
         TolerancePolicy: components["schemas"]["TolerancePolicyInput"] & {
             /** Format: uuid */
             id: string;
+            supplier_code?: string | null;
             version: number;
+            /** Format: date-time */
+            created_at?: string;
         };
         AuditLog: {
-            /** Format: uuid */
-            id?: string;
+            /** Format: int64 */
+            id: number;
             /** Format: date-time */
-            occurred_at?: string;
+            occurred_at: string;
             /** Format: uuid */
-            actor_id?: string;
+            actor_id?: string | null;
+            /** @description Tên đăng nhập hiện tại; trống khi do hệ thống ghi hoặc người dùng không còn tồn tại. */
+            actor_username?: string | null;
             actor_roles?: string[];
-            /** @example MATCH_APPROVED */
-            action?: string;
-            entity_type?: string;
+            /** @example APPROVE_MATCH */
+            action: string;
+            entity_type: string;
             /** Format: uuid */
-            entity_id?: string;
-            before?: {
+            entity_id: string;
+            before_data?: {
                 [key: string]: unknown;
             } | null;
-            after?: {
+            after_data?: {
                 [key: string]: unknown;
             } | null;
-            request_id?: string;
-            ip_address?: string;
+            request_id?: string | null;
+            ip_address?: string | null;
+        };
+        /**
+         * @description Số thập phân dạng chuỗi, chỉ dùng cho chính sách dung sai.
+         * @example 2.0000
+         */
+        DecimalString: string;
+        InvoiceLine: components["schemas"]["InvoiceLineInput"] & {
+            /** Format: uuid */
+            id: string;
+            matched_qty: components["schemas"]["Quantity"];
+            line_amount?: components["schemas"]["Money"];
+            vat_amount?: components["schemas"]["Money"];
+        };
+        /** @description `MatchProposal` kèm số liệu tổng hợp, dùng cho xem, tạo thủ công và hủy. */
+        MatchDetail: components["schemas"]["MatchProposal"] & {
+            lineCount: number;
+            exceptionLineCount: number;
+            totalMatchedAmount: components["schemas"]["Money"];
         };
         VatRow: {
-            /** Format: uuid */
-            invoice_id?: string;
-            supplier_tax_code?: string;
-            invoice_series?: string;
-            invoice_number?: string;
+            supplier_tax_code: string;
+            supplier_name?: string;
+            invoice_series: string;
+            invoice_number: string;
             /** Format: date */
-            issue_date?: string;
-            subtotal?: components["schemas"]["Money"];
-            vat_rate?: string;
-            vat_amount?: components["schemas"]["Money"];
+            issue_date: string;
+            subtotal_before_tax: components["schemas"]["Money"];
+            vat_rate: number;
+            vat_amount: components["schemas"]["Money"];
         };
     };
     responses: {
